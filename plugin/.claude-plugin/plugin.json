@@ -1,9 +1,14 @@
 {
   "name": "memcastle",
-  "version": "0.1.1",
-  "description": "Memcastle memory for Claude Code: connects the Memcastle MCP server (your Personal space and your team's shared space) and adds the memory skill, the guide to when to recall, what to save and where to file it.",
+  "version": "0.2.1",
+  "description": "Memcastle memory for Claude Code: connects the Memcastle MCP server (your Personal space and your team's shared space), adds the memory skill (when to recall, what to save and where to file it), and puts the session digest, a map of your memory, in context before your first prompt.",
   "author": {
     "name": "Memcastle"
   },
-  "keywords": ["memory", "second brain", "mcp", "team"]
+  "keywords": [
+    "memory",
+    "second brain",
+    "mcp",
+    "team"
+  ]
 }

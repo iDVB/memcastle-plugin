@@ -17,8 +17,9 @@ The short version (the server instructions say the same):
 3. **File by purpose.** About the person → Personal. The team's shared work → its shared bucket. Unsure → Personal.
 4. **End with the receipt.** After any save or change, end your reply with the receipt `line`, verbatim.
 
-The rest of this guide is the detail. Worked cases: `references/examples.md`. Shared buckets, approvals and
-findings: `references/team.md`. (Reading this through the `memory_guide` tool? Pass `file` to get those two.)
+The rest of this guide is the detail. Writing to the team: `references/team-write.md`. Worked cases:
+`references/examples.md`. Approvals, proposals and findings: `references/team.md`. (Reading this through the
+`memory_guide` tool? Pass `file` to get those.)
 
 ## 1. Session start
 
@@ -51,7 +52,7 @@ have that saved", never "that doesn't exist".
 **Cite where it came from.** "From Personal › Health: …", "Team › Projects says …". The person should be able to
 tell a remembered fact from your own reasoning.
 
-**Memory vs live data.** If a live source (a calendar, an outside tool via `hub_call`, the file in front of you)
+**Memory vs live data.** If a live source (a calendar, another tool, the file in front of you)
 disagrees with a memory, use the live value and tell the person they differ. Offer to update the memory; don't
 silently overwrite it.
 
@@ -194,8 +195,32 @@ agents: repeat the refusal and point the person to Search & forget in the Memcas
 
 ## 10. Other Memcastle tools
 
-- **Collections** (food, symptoms, medication, workouts, spending): log with `collection_log` when the person
-  mentions one; query with `collection_query`. These aren't memories; don't also `memory_remember` them.
+- **Collections** (records of something that happens again and again: a time, maybe a number, a few fields): it
+  happens → `collection_log`, to a series the digest's `series` line lists, reusing its field names. Asked to start
+  tracking something that happens, pass `create: {name}`; a name close to an existing series is refused, so use that
+  one. Something that exists (a list of things) is a catalog: `thing_save`. Read a series back ("how far did I run
+  this month?") with `memory_recall {series, from?, to?}`: its count, sums per unit and newest records with ids. A
+  wrong entry ("that was 6 km, not 5"): `collection_log` with the item's `id` and only what changed; `remove: true`
+  deletes it. The same thing told twice is one record. These aren't memories; don't also `memory_remember` them.
 - **Reminders:** "remind me …" → `reminder_create`, not a memory.
-- **Outside tools** (the team's connected apps): `hub_search` first, then `hub_call` with the names it returns.
-  Their data is live: use it, don't store it.
+- **Catalogs** (when your tools include `thing_save`): lists of things that exist, owned or kept (tools, books,
+  cards, devices, plants), each thing with fields. "Start tracking my power tools", "the drill's in the garage", "I
+  lent the drill to Smith", "I sold the saw" → one `thing_save` call: `catalog` (a new name creates it), `items` with
+  `name` and `set` field values (unknown fields are added), `remove: true` when it's gone. Use a catalog the digest
+  already lists, by its exact name, rather than starting a near-copy. A changed field keeps history; `correct: true`
+  when the old value was wrong. Find: "where's the drill?" → `memory_recall` as usual; "what's in the garage?" →
+  `memory_recall` with `catalog` and `where: {"location": "Garage"}`; `view: "catalogs"` lists them all. A thing's
+  past values: `view: "timeline"`. Each item's `cardId` is its receipt id for `memory_undo`. Don't also
+  `memory_remember` what `thing_save` saved.
+
+## 11. Slow calls or permission prompts (Claude Code)
+
+In Claude Code, each Memcastle call the person hasn't allowed waits for a permission check: about 0.4 s in auto
+mode, or a prompt in manual mode. If they ask why Memcastle is slow or keeps asking, here is what to tell them:
+- They can allow the 5 read-only tools once in `/permissions` → **Allow**: `memory_recall`, `memory_buckets`,
+  `memory_context`, `memory_guide`, `memory_findings`.
+- The rule names are `mcp__plugin_memcastle_memcastle__<tool>` with the Memcastle plugin, or `mcp__memcastle__<tool>`
+  when the server was added with `claude mcp add`.
+- Saving, changing and deleting tools should stay with the check.
+
+Never change permission settings yourself; the person does it.

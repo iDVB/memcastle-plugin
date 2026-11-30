@@ -1,0 +1,31 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:memcastle:memcastle",
+            "tool": "memory_session",
+            "input": { "session": "${session_id}" },
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "clear|compact",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:memcastle:memcastle",
+            "tool": "memory_session",
+            "input": { "reset": true, "session": "${session_id}" },
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
