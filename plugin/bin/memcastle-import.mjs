@@ -4,7 +4,7 @@
 
 // scripts/import-sb/run.mjs
 import { realpathSync as realpathSync2 } from "node:fs";
-import { basename as basename2, resolve as resolve2 } from "node:path";
+import { basename as basename3, resolve as resolve2 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // scripts/import-sb/auth.mjs
@@ -127,8 +127,8 @@ ${url}
 }
 
 // scripts/import-sb/lib.mjs
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { basename, join as join2 } from "node:path";
+import { lstatSync, readFileSync as readFileSync2, readdirSync, realpathSync } from "node:fs";
+import { basename as basename2, join as join4 } from "node:path";
 
 // src/brain/docsplit.ts
 var SECTION_MAX = 2400;
@@ -292,94 +292,12 @@ function splitDoc(text, path, opts = {}) {
   };
 }
 
-// stub:guard
-var SUFFIX = null;
-var prodReasons = (base) => {
-  const host = new URL(base).hostname;
-  return SUFFIX && host.endsWith(SUFFIX) && /^[a-z0-9-]+--[a-z0-9-]+$/.test(host.slice(0, -SUFFIX.length)) ? [] : ["not a dev host"];
-};
-
-// scripts/eval/sb-replay/lib/common.mjs
+// scripts/import-sb/secret-review.mjs
 import { createHash as createHash2 } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-var HERE = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-var RESULTS_ROOT = process.env.SBR_RESULTS ? resolve(process.env.SBR_RESULTS) : resolve(HERE, "..", "results", "sb-replay");
-var sha = (s, n = 16) => createHash2("sha256").update(String(s)).digest("hex").slice(0, n);
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// scripts/eval/sb-replay/lib/mc.mjs
-async function spaceGuard(mc) {
-  const r = await mc.api.ok("GET", "/v1/buckets");
-  const allowed2 = /* @__PURE__ */ new Set([mc.cfg.privateSpace, mc.cfg.sharedSpace]);
-  const stray = r.json.buckets.filter((b) => !allowed2.has(b.space?.id));
-  if (stray.length) throw new Error(`refusing: the replay token sees ${stray.length} bucket(s) outside its own spaces`);
-  const root = r.json.buckets.find((b) => b.space?.kind === "private" && b.kind === "root");
-  if (!root || root.space.id !== mc.cfg.privateSpace) throw new Error("refusing: private root is not SBR_PRIVATE_SPACE");
-  return { root, buckets: r.json.buckets };
-}
-function seedPages(docs, maxBytes = 2e5) {
-  const pages = [];
-  let cur = [];
-  let size = 0;
-  for (const d of docs) {
-    const b = Buffer.byteLength(JSON.stringify(d.path)) + Buffer.byteLength(JSON.stringify(d.text)) + 24;
-    if (cur.length && (cur.length >= 100 || size + b > maxBytes)) {
-      pages.push(cur);
-      cur = [];
-      size = 0;
-    }
-    cur.push(d);
-    size += b;
-  }
-  if (cur.length) pages.push(cur);
-  return pages;
-}
-async function seedImport(mc, docs, { vaultId: vaultId2, label, bucket }) {
-  const root = bucket ?? (await spaceGuard(mc)).root;
-  const run = (await mc.api.ok("POST", "/v1/imports", { bucketId: root.id, source: "obsidian", vaultId: vaultId2, label })).json;
-  const outcome = {};
-  const refused = [];
-  let redactions = 0;
-  const post = async (page2) => {
-    const r = await mc.api.call("POST", `/v1/imports/${run.runId}/docs`, { docs: page2.map((d) => ({ path: d.path, text: d.text })) });
-    if (r.status === 413 && page2.length > 1) {
-      const mid = Math.ceil(page2.length / 2);
-      await post(page2.slice(0, mid));
-      await post(page2.slice(mid));
-      return;
-    }
-    if (r.status === 413) {
-      outcome.refused = (outcome.refused ?? 0) + 1;
-      refused.push({ pathHash: sha(page2[0].path), reason: "too_large" });
-      return;
-    }
-    if (r.status !== 200) throw new Error(`POST /v1/imports/…/docs → ${r.status} ${r.json?.error?.code ?? ""}`);
-    for (const d of r.json.docs) {
-      outcome[d.outcome] = (outcome[d.outcome] ?? 0) + 1;
-      redactions += d.redactions?.length ?? 0;
-      if (d.outcome === "refused") refused.push({ pathHash: sha(d.path), reason: d.reason });
-    }
-  };
-  let done;
-  try {
-    for (const page2 of seedPages(docs)) await post(page2);
-    done = (await mc.api.ok("POST", `/v1/imports/${run.runId}/commit`, {})).json;
-  } catch (e) {
-    const u = await mc.api.call("POST", `/v1/imports/${run.runId}/undo`, {}).catch(() => null);
-    throw Object.assign(e, { runId: run.runId, undone: u?.status === 200 });
-  }
-  return { runId: run.runId, docs: docs.length, outcome, refused, serverRedactions: redactions, counts: done.counts };
-}
-async function waitIndexed(mc, { timeoutMs = 20 * 6e4 } = {}) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    const st = await mc.lib.indexStatus(mc.api);
-    if (mc.lib.indexDone(st)) return { ms: Date.now() - t0 };
-    await sleep(5e3);
-  }
-  throw new Error("index did not drain in time");
-}
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // ../../packages/hub-shield/src/detectors.ts
 var PLACEHOLDER = /^(?:x{3,}|X{3,}|\*{3,}|\.{3,}|<[^>]*>|\{\{[^}]*\}\}|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%|redacted|null|undefined|none|true|false|example|changeme|placeholder|your[-_]?\w*|string|number|boolean|required|optional|hidden|empty)$/i;
@@ -4355,8 +4273,8 @@ function lineAround(text, start, end) {
   return window.slice(from, to === -1 ? window.length : to);
 }
 function allowed(list2, text, match, secret) {
-  const lower = secret.toLowerCase();
-  if (list2.stopwords.some((word) => lower.includes(word))) return true;
+  const lower2 = secret.toLowerCase();
+  if (list2.stopwords.some((word) => lower2.includes(word))) return true;
   if (list2.regexes.length === 0) return false;
   const subject = list2.target === "secret" ? secret.slice(0, MAX_ALLOWLIST_SUBJECT) : list2.target === "match" ? text.slice(match[0], Math.min(match[1], match[0] + MAX_ALLOWLIST_SUBJECT)) : lineAround(text, match[0], match[1]);
   return list2.regexes.some((re) => re.test(subject));
@@ -4382,8 +4300,8 @@ function findRule(entry, text) {
 }
 var ALL_KEYWORDS = [...new Set(GITLEAKS_RULES.flatMap((rule) => rule.keywords))];
 function activeRules(text) {
-  const lower = text.toLowerCase();
-  const present = new Set(ALL_KEYWORDS.filter((keyword) => lower.includes(keyword)));
+  const lower2 = text.toLowerCase();
+  const present = new Set(ALL_KEYWORDS.filter((keyword) => lower2.includes(keyword)));
   return GITLEAKS_RULES.filter((rule) => rule.keywords.length === 0 || rule.keywords.some((keyword) => present.has(keyword)));
 }
 function scanGitleaks(text) {
@@ -4422,34 +4340,443 @@ function analyzeText(text) {
 function scanText(text) {
   return analyzeText(text).findings;
 }
-function redactionMarker(type) {
-  return `[REDACTED:${type}]`;
-}
-function applyRedactions(text, findings) {
-  const parts = [];
-  let cursor = 0;
-  for (const f of [...findings].sort((a, b) => a.start - b.start)) {
-    parts.push(text.slice(cursor, f.start), redactionMarker(f.type));
-    cursor = f.end;
-  }
-  parts.push(text.slice(cursor));
-  return parts.join("");
-}
-function redactText(text) {
-  const findings = scanText(text);
-  return { text: findings.length ? applyRedactions(text, findings) : text, findings };
-}
 
 // ../../packages/hub-shield/src/index.ts
-function redactText2(text) {
-  return redactText(text);
+function scanText2(text) {
+  return scanText(text);
 }
 
 // stub:secrets
-var redact = (text) => {
-  const r = redactText2(String(text ?? ""));
-  return { text: r.text, types: r.findings.map((f) => f.type) };
+var findings = (text) => scanText2(String(text ?? "")).map((f) => ({ type: f.type, start: f.start, end: f.end }));
+
+// scripts/import-sb/secret-review.mjs
+var sha256 = (v) => createHash2("sha256").update(v).digest("hex");
+var defaultReviewFile = (vaultId2) => join(homedir(), ".memcastle", "import-review", `${vaultId2.replace(/[^\w.-]/g, "_")}.json`);
+function labelBefore(prefix) {
+  const m = /([A-Za-z_][\w.-]{0,40})["']?\s*[:=]\s*["']?[^\s"'&?]*$/.exec(prefix);
+  return m ? m[1].toLowerCase() : "";
+}
+var maskValue = (v) => v.length <= 6 ? "•".repeat(Math.max(3, v.length)) : `${v.slice(0, 2)}${"•".repeat(6)}`;
+var lineStarts = (text) => {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  return starts;
 };
+function hitsOf(text, path) {
+  const found = findings(text);
+  if (!found.length) return [];
+  const starts = lineStarts(text);
+  const lineOf = (pos) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = lo + hi + 1 >> 1;
+      if (starts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const fmEnd = (() => {
+    if (!/^---\r?\n/.test(text)) return -1;
+    const m = /\n---\s*(\r?\n|$)/.exec(text.slice(3));
+    return m ? lineOf(3 + m.index + 1) : -1;
+  })();
+  const byLine = /* @__PURE__ */ new Map();
+  for (const f of found) {
+    const li = lineOf(f.start);
+    byLine.set(li, [...byLine.get(li) ?? [], f]);
+  }
+  return found.map((f) => {
+    const li = lineOf(f.start);
+    const ls = starts[li];
+    const le = li + 1 < starts.length ? starts[li + 1] - 1 : text.length;
+    const value = text.slice(f.start, f.end);
+    let line = "";
+    let at = ls;
+    let col = 0;
+    for (const o of byLine.get(li)) {
+      line += text.slice(at, o.start);
+      if (o === f) col = line.length;
+      line += maskValue(text.slice(o.start, o.end));
+      at = o.end;
+    }
+    line += text.slice(at, le);
+    const shown = maskValue(value);
+    const a = Math.max(0, col - 24);
+    const b = Math.min(line.length, col + shown.length + 12);
+    const hash = sha256(value);
+    return {
+      path,
+      type: f.type,
+      label: labelBefore(text.slice(ls, f.start)),
+      line: li + 1,
+      inFrontmatter: fmEnd >= 0 && li <= fmEnd,
+      start: f.start,
+      end: f.end,
+      hash,
+      key: sha256(`${hash}\0${path}\0${f.type}`),
+      preview: `${a > 0 ? "…" : ""}${line.slice(a, b).trim()}${b < line.length ? "…" : ""}`.replace(/\s+/g, " ")
+    };
+  });
+}
+var hitId = (h) => `h-${h.key.slice(0, 8)}`;
+var groupKey = (h) => `${h.type}|${h.label}`;
+var groupId = (h) => `g-${sha256(groupKey(h)).slice(0, 8)}`;
+function linkTo({ root, path, obsidian, vaultName }) {
+  if (obsidian) return `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(path.replace(/\.md$/i, ""))}`;
+  return pathToFileURL(join(root, path)).href;
+}
+function groupHits(hits, decide2, { samples = 3 } = {}) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const h of hits) {
+    const id = groupId(h);
+    if (!groups.has(id)) groups.set(id, { id, type: h.type, label: h.label, count: 0, notes: /* @__PURE__ */ new Set(), decided: { keep: 0, remove: 0, undecided: 0 }, samples: [] });
+    const g = groups.get(id);
+    g.count++;
+    g.notes.add(h.path);
+    g.decided[decide2(h) ?? "undecided"]++;
+    if (g.samples.length < samples && !g.samples.some((s) => s.path === h.path)) g.samples.push(h);
+  }
+  return [...groups.values()].map((g) => ({ ...g, notes: g.notes.size })).sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : 1));
+}
+function loadReview(file) {
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8"));
+    if (j?.version === 1 && j.decisions && typeof j.decisions === "object") return { decisions: { ...j.decisions } };
+  } catch {
+  }
+  return { decisions: {} };
+}
+function saveReview(file, review) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ version: 1, decisions: review.decisions }, null, 2)}
+`, { mode: 384 });
+}
+function decide(review, hits, { keep = [], remove = [] }) {
+  let n = 0;
+  const apply = (ids, value) => {
+    for (const id of ids) {
+      const hit = hits.filter((h) => id === groupId(h) || id === hitId(h));
+      if (!hit.length) throw new Error(`no secret hit or group ${id} in this folder: use an id from the dry run`);
+      for (const h of hit) {
+        review.decisions[h.key] = value;
+        n++;
+      }
+    }
+  };
+  apply(keep, "keep");
+  apply(remove, "remove");
+  return n;
+}
+
+// scripts/import-sb/vault.mjs
+import { basename, extname } from "node:path";
+var OWN_DATE_KEYS = ["updated", "modified", "date", "created", "date_modified", "date-modified", "modified_at", "updated_at", "last_modified", "created_at"];
+var SOURCE_DATE_KEYS = ["date", "published", "pubdate", "published_date", "meeting_date", "meeting", "statement_date", "period_end"];
+var PROCESSING_KEYS = ["clipped", "extracted", "synced", "captured", "retrieved", "imported"];
+var PROVENANCE_KEYS = ["source", "url", "source_url", "author", "authors", "published", "attendees", "link", "origin", ...PROCESSING_KEYS];
+var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+var DAY = 864e5;
+function toDay(y, m, d, now) {
+  const t = Date.UTC(y, m - 1, d);
+  const dt = new Date(t);
+  if (y < 1990 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+  if (t > now + DAY) return null;
+  return dt.toISOString().slice(0, 10);
+}
+function parseDate(value, now) {
+  const raw = (Array.isArray(value) ? value[0] : value) ?? "";
+  const v = String(raw).replace(/[[\]"']/g, "").trim();
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:$|[T\s])/.exec(v);
+  if (m) return toDay(+m[1], +m[2], +m[3], now);
+  m = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
+  if (m) return toDay(+m[1], +m[2], +m[3], now);
+  m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(v);
+  if (m) return toDay(+m[3], MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, +m[2], now);
+  m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$/.exec(v);
+  if (m) return toDay(+m[3], MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, +m[1], now);
+  return null;
+}
+function dateFromName(path, now) {
+  const name = basename(path).replace(/\.md$/i, "");
+  let m = /(?<!\d)(\d{4})[-._](\d{2})[-._](\d{2})(?!\d)/.exec(name);
+  if (m) return toDay(+m[1], +m[2], +m[3], now);
+  m = /(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)/.exec(name);
+  return m ? toDay(+m[1], +m[2], +m[3], now) : null;
+}
+function isSourceNote(fm) {
+  if (PROCESSING_KEYS.some((k) => k in fm)) return true;
+  return PROVENANCE_KEYS.filter((k) => k in fm).length >= 2;
+}
+function syntheticTimes(mtimes) {
+  if (mtimes.length < 4) return false;
+  const days = /* @__PURE__ */ new Map();
+  for (const t of mtimes) days.set(Math.floor(t / DAY), (days.get(Math.floor(t / DAY)) ?? 0) + 1);
+  return Math.max(...days.values()) / mtimes.length > 0.5;
+}
+function resolveDate({ fm, path, mtimeMs }, { now, synthetic }) {
+  const source = isSourceNote(fm);
+  for (const k of source ? SOURCE_DATE_KEYS : OWN_DATE_KEYS) {
+    if (!(k in fm)) continue;
+    const d = parseDate(fm[k], now);
+    if (d) return { date: d, key: k };
+  }
+  const n = dateFromName(path, now);
+  if (n) return { date: n, key: "filename" };
+  if (!source && !synthetic && Number.isFinite(mtimeMs)) {
+    const d = new Date(mtimeMs);
+    const day = toDay(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), now);
+    if (day) return { date: day, key: "filetime" };
+  }
+  return { date: null, key: null };
+}
+var WIKI = /(!?)\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/g;
+var MDLINK = /(!?)\[[^\]\n]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g;
+var CODE = /* @__PURE__ */ new Set([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".sh", ".rb", ".go", ".rs", ".java", ".c", ".cc", ".cpp", ".h", ".cs", ".php", ".swift", ".kt", ".css", ".scss", ".html", ".vue", ".yml", ".yaml", ".toml", ".ini", ".lock", ".sql"]);
+var DATA = /* @__PURE__ */ new Set([".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".parquet", ".sqlite", ".db", ".xml", ".arrow", ".feather", ".xls", ".xlsx"]);
+var ATTACH_FOLDER = /(^|\/)(attachments?|assets|files|images|media|_attachments|resources\/files)(\/|$)/i;
+var decode = (s) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+function linkTargets(text) {
+  const out = [];
+  for (const m of text.matchAll(WIKI)) out.push({ embed: !!m[1], target: m[2].trim() });
+  for (const m of text.matchAll(MDLINK)) {
+    const t = decode(m[2]);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith("#") || t.startsWith("/")) continue;
+    out.push({ embed: !!m[1], target: t.replace(/#.*$/, "") });
+  }
+  return out.filter((l) => l.target);
+}
+var lower = (s) => s.normalize("NFC").toLowerCase();
+var dirOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+function join2(dir, rel) {
+  const out = dir ? dir.split("/") : [];
+  for (const seg of rel.split("/")) {
+    if (seg === "..") {
+      if (!out.length) return null;
+      out.pop();
+    } else if (seg && seg !== ".") out.push(seg);
+  }
+  return out.join("/");
+}
+var unitOf = (path, depth) => {
+  const segs = dirOf(path).split("/").filter(Boolean).slice(0, depth);
+  return segs.length ? segs.join("/") : "(top level)";
+};
+function classifyFiles(notes, files) {
+  const notePaths = new Set(notes.map((n) => lower(n.path)));
+  const noteNames = new Set(notes.map((n) => lower(basename(n.path).replace(/\.md$/i, ""))));
+  const byPath = new Map(files.map((f) => [lower(f.path), f]));
+  const byName = /* @__PURE__ */ new Map();
+  for (const f of files) {
+    const k = lower(basename(f.path));
+    byName.set(k, [...byName.get(k) ?? [], f]);
+  }
+  const linked = /* @__PURE__ */ new Set();
+  const missing = { files: 0, notes: 0 };
+  let linksOut = 0;
+  let linksResolved = 0;
+  for (const n of notes) {
+    n.linksOut = 0;
+    n.linksMissing = 0;
+    for (const l of linkTargets(n.text)) {
+      const ext = extname(l.target).toLowerCase();
+      linksOut++;
+      n.linksOut++;
+      if (ext === "" || ext === ".md") {
+        const name = lower(basename(l.target).replace(/\.md$/i, ""));
+        if (noteNames.has(name)) linksResolved++;
+        else {
+          missing.notes++;
+          n.linksMissing++;
+        }
+        continue;
+      }
+      const rel = join2(dirOf(n.path), l.target);
+      const hit = (rel && byPath.get(lower(rel))) ?? byPath.get(lower(join2("", l.target) ?? "")) ?? byName.get(lower(basename(l.target)))?.[0];
+      if (hit) {
+        linked.add(hit.path);
+        linksResolved++;
+      } else {
+        missing.files++;
+        n.linksMissing++;
+      }
+    }
+  }
+  const all = notes.map((n) => n.text.toLowerCase()).join("\n");
+  for (const f of files) {
+    const ext = extname(f.path).toLowerCase();
+    const name = basename(f.path);
+    const stem = f.path.slice(0, f.path.length - ext.length);
+    if (linked.has(f.path)) f.class = "linked";
+    else if (notePaths.has(lower(`${f.path}.md`)) || ext && notePaths.has(lower(`${stem}.md`))) f.class = "beside";
+    else if (name.length >= 6 && all.includes(name.toLowerCase())) f.class = "named";
+    else if (CODE.has(ext)) f.class = "code";
+    else if (DATA.has(ext)) f.class = "data";
+    else if (ATTACH_FOLDER.test(f.path)) f.class = "attachmentsFolder";
+    else f.class = "other";
+  }
+  return { missing, linksOut, linksResolved };
+}
+var inc = (o, k, n = 1) => o[k] = (o[k] ?? 0) + n;
+function buildEvidence(notes, files, { depth = 2 } = {}) {
+  const units = /* @__PURE__ */ new Map();
+  const unit = (path) => {
+    const k = unitOf(path, depth);
+    if (!units.has(k))
+      units.set(k, { folder: k, notes: 0, sections: 0, untrusted: 0, placeholders: 0, provenance: {}, dates: {}, undated: 0, linksOut: 0, linksMissing: 0, files: {}, secrets: {}, secretLabels: {} });
+    return units.get(k);
+  };
+  for (const n of notes) {
+    const u = unit(n.path);
+    u.notes++;
+    u.sections += n.sections;
+    if (n.trust === "untrusted") u.untrusted++;
+    if (/\{\{[^}]+\}\}|<%/.test(n.text)) u.placeholders++;
+    for (const k of PROVENANCE_KEYS) if (k in n.fm) inc(u.provenance, k);
+    if (n.dateKey) inc(u.dates, n.dateKey);
+    else u.undated++;
+    u.linksOut += n.linksOut ?? 0;
+    u.linksMissing += n.linksMissing ?? 0;
+    for (const h of n.secretHits ?? []) {
+      inc(u.secrets, h.type);
+      if (h.label) inc(u.secretLabels, h.label);
+    }
+  }
+  const classes = {};
+  for (const f of files) {
+    const u = unit(f.path);
+    inc(u.files, f.class);
+    const c = classes[f.class] ??= { n: 0, bytes: 0, types: {} };
+    c.n++;
+    c.bytes += f.size;
+    inc(c.types, extname(f.path).toLowerCase() || "(none)");
+  }
+  const folders = [...units.values()].sort((a, b) => b.notes - a.notes || (a.folder < b.folder ? -1 : 1));
+  return { depth, folders, fileClasses: classes };
+}
+var mb = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+var pairs = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(", ");
+function evidenceLines(ev) {
+  const out = [`Evidence by folder (first ${ev.depth} levels; what each folder looks like, from counts only):`];
+  for (const f of ev.folders) {
+    const bits = [`${f.notes} notes, ${f.sections} sections`];
+    if (f.untrusted) bits.push(`${f.untrusted} sent as untrusted`);
+    if (f.placeholders) bits.push(`${f.placeholders} with {{ }} or <% %> placeholders`);
+    if (Object.keys(f.provenance).length) bits.push(`source keys: ${pairs(f.provenance)}`);
+    if (f.notes) bits.push(`dates from: ${pairs({ ...f.dates, ...f.undated ? { undated: f.undated } : {} })}`);
+    if (f.linksOut) bits.push(`links out ${f.linksOut}${f.linksMissing ? `, ${f.linksMissing} to something not in the folder` : ""}`);
+    if (Object.keys(f.files).length) bits.push(`files held: ${pairs(f.files)}`);
+    if (Object.keys(f.secrets).length) bits.push(`secret hits: ${pairs(f.secrets)}${Object.keys(f.secretLabels).length ? ` (labels: ${pairs(f.secretLabels)})` : ""}`);
+    out.push(`  ${f.folder}: ${bits.join("; ")}`);
+  }
+  const classes = Object.entries(ev.fileClasses);
+  if (classes.length) {
+    out.push("Non-note files, by class (none of them is sent; a later files run attaches them):");
+    for (const [c, v] of classes) out.push(`  ${c}: ${v.n} files, ${mb(v.bytes)} (${pairs(v.types)})`);
+  }
+  return out;
+}
+
+// stub:guard
+var SUFFIX = null;
+var prodReasons = (base) => {
+  const host = new URL(base).hostname;
+  return SUFFIX && host.endsWith(SUFFIX) && /^[a-z0-9-]+--[a-z0-9-]+$/.test(host.slice(0, -SUFFIX.length)) ? [] : ["not a dev host"];
+};
+
+// scripts/eval/sb-replay/lib/common.mjs
+import { createHash as createHash3 } from "node:crypto";
+import { dirname as dirname2, join as join3, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+var HERE = resolve(dirname2(fileURLToPath(import.meta.url)), "..");
+var RESULTS_ROOT = process.env.SBR_RESULTS ? resolve(process.env.SBR_RESULTS) : resolve(HERE, "..", "results", "sb-replay");
+var sha = (s, n = 16) => createHash3("sha256").update(String(s)).digest("hex").slice(0, n);
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// scripts/eval/sb-replay/lib/mc.mjs
+async function spaceGuard(mc) {
+  const r = await mc.api.ok("GET", "/v1/buckets");
+  const allowed2 = /* @__PURE__ */ new Set([mc.cfg.privateSpace, mc.cfg.sharedSpace]);
+  const stray = r.json.buckets.filter((b) => !allowed2.has(b.space?.id));
+  if (stray.length) throw new Error(`refusing: the replay token sees ${stray.length} bucket(s) outside its own spaces`);
+  const root = r.json.buckets.find((b) => b.space?.kind === "private" && b.kind === "root");
+  if (!root || root.space.id !== mc.cfg.privateSpace) throw new Error("refusing: private root is not SBR_PRIVATE_SPACE");
+  return { root, buckets: r.json.buckets };
+}
+function seedPages(docs, maxBytes = 2e5) {
+  const pages = [];
+  let cur = [];
+  let size = 0;
+  for (const d of docs) {
+    const b = Buffer.byteLength(JSON.stringify(d.path)) + Buffer.byteLength(JSON.stringify(d.text)) + Buffer.byteLength(JSON.stringify(d.keep ?? [])) + 80;
+    if (cur.length && (cur.length >= 100 || size + b > maxBytes)) {
+      pages.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(d);
+    size += b;
+  }
+  if (cur.length) pages.push(cur);
+  return pages;
+}
+async function seedImport(mc, docs, { vaultId: vaultId2, label, bucket, dryRun = false }) {
+  const root = bucket ?? (await spaceGuard(mc)).root;
+  const run = (await mc.api.ok("POST", "/v1/imports", { bucketId: root.id, source: "obsidian", vaultId: vaultId2, label })).json;
+  const outcome = {};
+  const refused = [];
+  const masked = [];
+  let redactions = 0;
+  const post = async (page2) => {
+    const r = await mc.api.call("POST", `/v1/imports/${run.runId}/docs`, {
+      docs: page2.map((d) => ({ path: d.path, text: d.text, ...d.date ? { date: d.date } : {}, ...d.trust ? { trust: d.trust } : {}, ...d.keep ? { keep: d.keep } : {} })),
+      ...dryRun ? { dryRun: true } : {}
+    });
+    if (r.status === 413 && page2.length > 1) {
+      const mid = Math.ceil(page2.length / 2);
+      await post(page2.slice(0, mid));
+      await post(page2.slice(mid));
+      return;
+    }
+    if (r.status === 413) {
+      outcome.refused = (outcome.refused ?? 0) + 1;
+      refused.push({ pathHash: sha(page2[0].path), reason: "too_large" });
+      return;
+    }
+    if (r.status !== 200) throw new Error(`POST /v1/imports/…/docs → ${r.status} ${r.json?.error?.code ?? ""}`);
+    for (const d of r.json.docs) {
+      outcome[d.outcome] = (outcome[d.outcome] ?? 0) + 1;
+      redactions += d.redactions?.length ?? 0;
+      if (d.masked?.length) masked.push({ pathHash: sha(d.path), lines: d.masked });
+      if (d.outcome === "refused") refused.push({ pathHash: sha(d.path), reason: d.reason });
+    }
+  };
+  let done;
+  try {
+    for (const page2 of seedPages(docs)) await post(page2);
+    done = dryRun ? { counts: null } : (await mc.api.ok("POST", `/v1/imports/${run.runId}/commit`, {})).json;
+    if (dryRun) await mc.api.call("POST", `/v1/imports/${run.runId}/undo`, {});
+  } catch (e) {
+    const u = await mc.api.call("POST", `/v1/imports/${run.runId}/undo`, {}).catch(() => null);
+    throw Object.assign(e, { runId: run.runId, undone: u?.status === 200 });
+  }
+  return { runId: run.runId, docs: docs.length, outcome, refused, masked, serverRedactions: redactions, counts: done.counts, vault: run.vault };
+}
+async function waitIndexed(mc, { timeoutMs = 20 * 6e4 } = {}) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const st = await mc.lib.indexStatus(mc.api);
+    if (mc.lib.indexDone(st)) return { ms: Date.now() - t0 };
+    await sleep(5e3);
+  }
+  throw new Error("index did not drain in time");
+}
 
 // scripts/import-sb/lib.mjs
 var PROD_API = "https://api.memcastle.com";
@@ -4475,9 +4802,12 @@ function assertRunId(id) {
   return id;
 }
 var count = (obj, key) => obj[key] = (obj[key] ?? 0) + 1;
-var vaultId = (root) => `folder-${sha(basename(root).normalize("NFC").toLowerCase())}`;
+var vaultId = (root) => `folder-${sha(basename2(root).normalize("NFC").toLowerCase())}`;
 var posix = (...parts) => parts.filter(Boolean).join("/");
-function loadFolder(dir, { exclude = [] } = {}) {
+var AGENT_FILE = /^(agents|claude|gemini|prompt|skill)\.md$|^copilot-instructions\.md$/i;
+var norm = (list2) => list2.map((e) => e.normalize("NFC").replace(/^\.?\/+|\/+$/g, ""));
+var under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`);
+function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now() } = {}) {
   let root;
   try {
     root = realpathSync(dir);
@@ -4485,45 +4815,142 @@ function loadFolder(dir, { exclude = [] } = {}) {
   } catch {
     throw new Error(`no folder at ${dir}`);
   }
-  const left = new Set(exclude.map((e) => e.normalize("NFC").replace(/^\.?\/+|\/+$/g, "")));
-  const docs = [];
+  const left = new Set(norm(exclude));
+  const only = norm(include);
+  const dark = norm(untrusted);
+  const wanted = (path, isDir) => only.length === 0 || only.some((i) => under(path, i) || isDir && i.startsWith(`${path}/`));
+  const notes = [];
+  const nonNotes = [];
+  const hits = [];
   const folders = {};
-  const skipped = { attachments: 0, excluded: 0, link: 0, tooLarge: 0, tooManySections: 0 };
-  const secrets = {};
-  let redactedNotes = 0;
-  let sections = 0;
-  const walk = (rel) => {
-    const entries = readdirSync(join2(root, rel), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1);
-    for (const e of entries) {
+  const hidden = [];
+  const agentFiles = [];
+  const skipped = { attachments: 0, excluded: 0, notIncluded: 0, link: 0, tooLarge: 0, tooManySections: 0, agentFiles: 0 };
+  let seen = 0;
+  const hasObsidian = (() => {
+    try {
+      return lstatSync(join4(root, ".obsidian")).isDirectory();
+    } catch {
+      return false;
+    }
+  })();
+  const countBelow = (rel) => {
+    let n = 0;
+    for (const e of readdirSync(join4(root, rel), { withFileTypes: true })) {
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      if (e.isDirectory() && !e.isSymbolicLink()) n += countBelow(posix(rel, e.name));
+      else n++;
+    }
+    return n;
+  };
+  const walk = (rel) => {
+    const entries = readdirSync(join4(root, rel), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1);
+    for (const e of entries) {
       const onDisk = posix(rel, e.name);
       const path = onDisk.normalize("NFC");
-      if (left.has(path)) skipped.excluded++;
-      else if (e.isSymbolicLink()) skipped.link++;
-      else if (e.isDirectory()) walk(onDisk);
+      if (e.name.startsWith(".") || e.name === "node_modules") {
+        hidden.push(path);
+        continue;
+      }
+      const isDir = e.isDirectory() && !e.isSymbolicLink();
+      if (left.has(path) || !wanted(path, isDir)) {
+        const n = isDir ? countBelow(onDisk) : 1;
+        seen += n;
+        skipped[left.has(path) ? "excluded" : "notIncluded"] += n;
+      } else if (e.isSymbolicLink()) {
+        seen++;
+        skipped.link++;
+      } else if (isDir) walk(onDisk);
       else if (!e.isFile()) continue;
-      else if (!/\.md$/i.test(e.name)) skipped.attachments++;
       else {
-        const r = redact(readFileSync(join2(root, onDisk), "utf8"));
-        if (r.text.length > DOC_MAX_CHARS) {
-          skipped.tooLarge++;
-          continue;
-        }
-        const n = splitDoc(r.text, path).sections.length;
-        if (n > DOC_MAX_SECTIONS) {
-          skipped.tooManySections++;
-          continue;
-        }
-        for (const t of r.types) count(secrets, t);
-        if (r.types.length) redactedNotes++;
-        sections += n;
-        count(folders, path.includes("/") ? path.slice(0, path.indexOf("/")) : "(top level)");
-        docs.push({ path, text: r.text });
+        seen++;
+        const st = lstatSync(join4(root, onDisk));
+        if (!/\.md$/i.test(e.name)) {
+          skipped.attachments++;
+          nonNotes.push({ path, size: st.size });
+        } else if (AGENT_FILE.test(e.name)) {
+          skipped.agentFiles++;
+          agentFiles.push(path);
+        } else loadNote(onDisk, path, st);
       }
     }
   };
+  const loadNote = (onDisk, path, st) => {
+    const raw = readFileSync2(join4(root, onDisk), "utf8");
+    const found = hitsOf(raw, path);
+    const decision = (h) => review.decisions[h.key];
+    let text = raw;
+    for (const h of [...found].reverse()) if (decision(h) !== "keep") text = `${text.slice(0, h.start)}[REDACTED:${h.type}]${text.slice(h.end)}`;
+    if (text.length > DOC_MAX_CHARS) {
+      skipped.tooLarge++;
+      return;
+    }
+    const split = splitDoc(text, path);
+    if (split.sections.length > DOC_MAX_SECTIONS) {
+      skipped.tooManySections++;
+      return;
+    }
+    for (const h of found) hits.push({ ...h, decision: decision(h) });
+    count(folders, path.includes("/") ? path.slice(0, path.indexOf("/")) : "(top level)");
+    notes.push({
+      path,
+      text,
+      fm: split.frontmatter,
+      sections: split.sections.length,
+      mtimeMs: st.mtimeMs,
+      trust: dark.some((d) => under(path, d)) ? "untrusted" : void 0,
+      keep: found.filter((h) => decision(h) === "keep").map((h) => h.hash),
+      secretHits: found.map((h) => ({ type: h.type, label: h.label, removed: decision(h) !== "keep" }))
+    });
+  };
   walk("");
-  return { root, docs, sections, folders, skipped, secrets, redactedNotes };
+  const synthetic = syntheticTimes(notes.map((n) => n.mtimeMs));
+  for (const n of notes) {
+    const r = resolveDate(n, { now, synthetic });
+    n.date = r.date;
+    n.dateKey = r.key;
+  }
+  const links = classifyFiles(notes, nonNotes);
+  const evidence = { ...buildEvidence(notes, nonNotes, { depth }), synthetic, links };
+  const secrets = {};
+  let redactedNotes = 0;
+  for (const n of notes) {
+    const removed = n.secretHits.filter((h) => h.removed);
+    for (const h of removed) count(secrets, h.type);
+    if (removed.length) redactedNotes++;
+  }
+  const docs = notes.map((n) => ({
+    path: n.path,
+    text: n.text,
+    ...n.date ? { date: n.date } : {},
+    ...n.trust ? { trust: n.trust } : {},
+    ...n.keep.length ? { keep: n.keep } : {}
+  }));
+  const sections = notes.reduce((a, n) => a + n.sections, 0);
+  const accountedFor = docs.length + Object.values(skipped).reduce((a, n) => a + n, 0) - skipped.attachments + nonNotes.length;
+  const accounting = {
+    files: seen,
+    imported: docs.length,
+    heldForFilesRun: nonNotes.length,
+    skipped: { ...skipped, attachments: void 0 },
+    hiddenSkipped: hidden,
+    balanced: accountedFor === seen
+  };
+  return {
+    root,
+    docs,
+    sections,
+    folders,
+    skipped,
+    secrets,
+    redactedNotes,
+    evidence,
+    hits,
+    accounting,
+    agentFiles,
+    obsidian: hasObsidian,
+    undated: notes.filter((n) => !n.date).length
+  };
 }
 function apiClient(origin, auth, { fetchImpl = fetch, wait = sleep, maxRetries = 5 } = {}) {
   async function call(method, path, body) {
@@ -4586,7 +5013,7 @@ var indexLib = {
   },
   indexDone: (st) => !!st && st.spaces.every((x) => x.queued === 0 && x.indexed === x.indexable)
 };
-async function importVault(api, bucket, docs, { vaultId: id, label, onRun } = {}) {
+async function importVault(api, bucket, docs, { vaultId: id, label, onRun, dryRun = false } = {}) {
   const watched = {
     call: api.call,
     ok: async (method, path, body) => {
@@ -4595,16 +5022,22 @@ async function importVault(api, bucket, docs, { vaultId: id, label, onRun } = {}
       return r;
     }
   };
-  const out = await seedImport({ api: watched }, docs, { vaultId: id, label, bucket });
+  const out = await seedImport({ api: watched }, docs, { vaultId: id, label, bucket, dryRun });
   const byHash = new Map(docs.map((d) => [sha(d.path), d.path]));
   const reasons = {};
   for (const r of out.refused) count(reasons, r.reason ?? "refused");
   return {
     runId: out.runId,
     counts: out.counts,
+    // The vault identity the server used for this run (source + the hash of the vault id): a later run of the same
+    // vault, such as a files run, reports the same one.
+    vault: { source: out.vault?.source, id, hash: out.vault?.hash },
     // A note over the request size cap never reaches the run, so the run's own counts don't have it.
     refused: out.refused.map((r) => ({ path: byHash.get(r.pathHash), reason: r.reason })),
-    refusedReasons: reasons
+    refusedReasons: reasons,
+    // Lines that read like an instruction to an AI: replaced by the server, the note kept.
+    masked: out.masked.map((m) => ({ path: byHash.get(m.pathHash), lines: m.lines })),
+    outcome: out.outcome
   };
 }
 async function searchable(api, opts) {
@@ -4625,10 +5058,11 @@ async function undoRun(api, runId) {
 }
 
 // scripts/import-sb/run.mjs
-var VALUE_FLAGS = ["--api", "--exclude", "--undo"];
-var BOOL_FLAGS = ["--dry-run", "--write", "--show-refused"];
+var VALUE_FLAGS = ["--api", "--exclude", "--include", "--untrusted", "--undo", "--vault", "--review", "--keep", "--remove", "--depth"];
+var BOOL_FLAGS = ["--dry-run", "--write", "--preview", "--show-refused", "--json", "--remove-unreviewed"];
+var LISTS = { "--exclude": "exclude", "--include": "include", "--untrusted": "untrusted", "--keep": "keep", "--remove": "remove" };
 function options(argv) {
-  const flags = { exclude: [] };
+  const flags = { exclude: [], include: [], untrusted: [], keep: [], remove: [] };
   const folders = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -4636,53 +5070,137 @@ function options(argv) {
     else if (VALUE_FLAGS.includes(a)) {
       const v = argv[++i];
       if (v === void 0 || v.startsWith("--")) throw new Error(`${a} needs a value`);
-      if (a === "--exclude") flags.exclude.push(v);
+      if (LISTS[a]) flags[LISTS[a]].push(v);
       else flags[a.slice(2)] = v;
-    } else if (a.startsWith("--")) throw new Error("unknown flag: use --write, --exclude <folder>, --undo <run>, --show-refused");
+    } else if (a.startsWith("--")) throw new Error("unknown flag: use --write, --preview, --exclude/--include/--untrusted <path>, --keep/--remove <id>, --undo <run>, --show-refused, --json");
     else folders.push(a);
   }
   const undo2 = flags.undo !== void 0;
-  if ([flags.write, flags["dry-run"], undo2].filter(Boolean).length > 1) throw new Error("pick one of --dry-run, --write, --undo");
+  if ([flags.write, flags["dry-run"], flags.preview, undo2].filter(Boolean).length > 1) throw new Error("pick one of --dry-run, --preview, --write, --undo");
   if (undo2 ? folders.length > 0 : folders.length !== 1) {
     throw new Error(undo2 ? "--undo takes a run id and no folder" : "name one folder, e.g. memcastle-import ~/Notes");
   }
   if (undo2) assertRunId(flags.undo);
+  if (flags.vault !== void 0 && !/^[\w.-]{8,128}$/.test(flags.vault)) throw new Error("--vault takes the vault id an earlier import printed");
+  const depth = flags.depth === void 0 ? 2 : Number(flags.depth);
+  if (!Number.isInteger(depth) || depth < 1 || depth > 6) throw new Error("--depth is a number from 1 to 6");
   return {
-    mode: undo2 ? "undo" : flags.write ? "write" : "dry-run",
+    mode: undo2 ? "undo" : flags.write ? "write" : flags.preview ? "preview" : "dry-run",
     runId: flags.undo,
     target: target(flags.api ?? PROD_API),
     folder: undo2 ? null : resolve2(folders[0]),
     exclude: flags.exclude,
+    include: flags.include,
+    untrusted: flags.untrusted,
+    keep: flags.keep,
+    remove: flags.remove,
+    removeUnreviewed: !!flags["remove-unreviewed"],
+    vault: flags.vault,
+    reviewFile: flags.review ? resolve2(flags.review) : void 0,
+    depth,
+    json: !!flags.json,
     showRefused: !!flags["show-refused"]
   };
 }
 var list = (counts) => Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(", ");
+function reviewReport(v, vault) {
+  const status = { keep: 0, remove: 0, undecided: 0 };
+  for (const h of v.hits) status[h.decision ?? "undecided"]++;
+  const link = (h) => linkTo({ root: v.root, path: h.path, obsidian: v.obsidian, vaultName: basename3(v.root) });
+  const groups = groupHits(v.hits, (h) => h.decision).map((g) => ({
+    id: g.id,
+    rule: g.type,
+    key: g.label,
+    hits: g.count,
+    notes: g.notes,
+    decided: g.decided,
+    samples: g.samples.map((h) => ({ hit: hitId(h), path: h.path, line: h.line, inFrontmatter: h.inFrontmatter, link: link(h), preview: h.preview }))
+  }));
+  return { vault, total: v.hits.length, notes: new Set(v.hits.map((h) => h.path)).size, ...status, groups };
+}
+function reviewLines(r) {
+  if (!r.total) return ["Secrets: none found"];
+  const out = [
+    `Secret review: ${r.total} hit(s) in ${r.notes} note(s), ${r.groups.length} group(s). Kept ${r.keep}, to remove ${r.remove}, not answered ${r.undecided}.`,
+    "Nothing is sent until every group has an answer. Answer with --keep <id> (a false positive: keep it as written) or --remove <id>."
+  ];
+  for (const g of r.groups) {
+    const state = g.decided.undecided ? `${g.decided.undecided} not answered` : g.decided.keep && !g.decided.remove ? "kept" : g.decided.remove && !g.decided.keep ? "removed" : `kept ${g.decided.keep}, removed ${g.decided.remove}`;
+    out.push(`  ${g.id}  ${g.hits} x ${g.rule}${g.key ? ` (${g.key}=)` : ""} in ${g.notes} note(s): ${state}`);
+    for (const s of g.samples) out.push(`      ${s.hit} ${s.path}:${s.line}${s.inFrontmatter ? " (frontmatter)" : ""}  ${s.preview}
+          ${s.link}`);
+  }
+  return out;
+}
 function folderLines(v) {
   const s = v.skipped;
+  const removed = Object.values(v.secrets).reduce((a, n) => a + n, 0);
   return [
-    `Folder: ${v.root}`,
+    `Folder: ${v.root}${v.obsidian ? " (an Obsidian vault)" : ""}`,
     `Notes to import: ${v.docs.length}${v.docs.length ? ` (${list(v.folders)})` : ""}`,
-    `Sections: ${v.sections}`,
-    v.redactedNotes ? `Secrets removed before sending (the rest of the note is kept): in ${v.redactedNotes} note(s): ${list(v.secrets)}` : "Secrets removed before sending: none found",
-    `Left behind: ${s.attachments} attachments (not Markdown), ${s.excluded} excluded, ${s.tooLarge} over 200,000 characters, ${s.tooManySections} over 500 sections, ${s.link} links. Hidden folders such as .obsidian are never read.`
+    `Sections: ${v.sections}. Undated (no trustworthy date, imported undated): ${v.undated}. Sent as untrusted: ${v.docs.filter((d) => d.trust).length}.`,
+    removed ? `Secrets removed before sending (the rest of the note is kept): ${removed} in ${v.redactedNotes} note(s): ${list(v.secrets)}` : "Secrets removed before sending: none",
+    `Left behind: ${s.attachments} non-note files (classed below, held for a later files run), ${s.excluded} excluded, ${s.notIncluded} not included, ${s.tooLarge} over 200,000 characters, ${s.tooManySections} over 500 sections, ${s.agentFiles} agent instruction files (never stored as memory), ${s.link} links.`,
+    ...v.agentFiles.length ? [`  Agent instruction files: ${v.agentFiles.join(", ")}`] : [],
+    `Hidden entries never read: ${v.accounting.hiddenSkipped.length ? v.accounting.hiddenSkipped.join(", ") : "none"}`,
+    `Accounting: ${v.accounting.files} files = ${v.accounting.imported} notes to import + ${v.accounting.heldForFilesRun} held for the files run + ${v.accounting.files - v.accounting.imported - v.accounting.heldForFilesRun} skipped (${v.accounting.balanced ? "adds up" : "DOES NOT ADD UP"}).`,
+    ...v.evidence.synthetic ? ["File times: most notes share one modification day (a clone or sync), so no file time is used as a date."] : []
   ];
 }
 var undoCommand = (opt, runId) => `memcastle-import --undo ${runId}${opt.target.origin === PROD_API ? "" : ` --api ${opt.target.origin}`}`;
+function load(opt, id) {
+  const file = opt.reviewFile ?? defaultReviewFile(id);
+  const review = loadReview(file);
+  const read = () => loadFolder(opt.folder, { exclude: opt.exclude, include: opt.include, untrusted: opt.untrusted, review, depth: opt.depth });
+  let folder = read();
+  const answers = opt.keep.length + opt.remove.length > 0;
+  if (answers || opt.removeUnreviewed) {
+    if (answers) decide(review, folder.hits, { keep: opt.keep, remove: opt.remove });
+    if (opt.removeUnreviewed) for (const h of folder.hits) review.decisions[h.key] ??= "remove";
+    saveReview(file, review);
+    folder = read();
+  }
+  return { folder, reviewFile: file };
+}
 async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchImpl, now = () => /* @__PURE__ */ new Date() } = {}) {
   const opt = options(argv);
-  const folder = opt.folder === null ? null : loadFolder(opt.folder, { exclude: opt.exclude });
-  if (folder) for (const l of folderLines(folder)) out(l);
-  if (opt.mode === "dry-run") {
-    out(`Target: your private Personal space at ${opt.target.origin}`);
-    out("\nDry run: nothing was sent. The server also checks each note against your rules during the import and");
-    out("reports any it refuses. Add --write to import; your browser opens to approve it.");
-    return { mode: "dry-run", notes: folder.docs.length, sections: folder.sections };
+  let folder = null;
+  let vault = null;
+  if (opt.folder !== null) {
+    let real = opt.folder;
+    try {
+      real = realpathSync2(opt.folder);
+    } catch {
+    }
+    vault = { source: "obsidian", id: opt.vault ?? vaultId(real) };
+    folder = load(opt, vault.id).folder;
   }
+  const review = folder ? reviewReport(folder, vault) : null;
+  if (opt.mode === "dry-run") {
+    if (opt.json) {
+      out(JSON.stringify({ folder: folder.root, obsidian: folder.obsidian, vault, notes: folder.docs.length, sections: folder.sections, undated: folder.undated, evidence: folder.evidence, accounting: folder.accounting, secrets: review, agentFiles: folder.agentFiles }, null, 2));
+    } else {
+      for (const l of folderLines(folder)) out(l);
+      for (const l of evidenceLines(folder.evidence)) out(l);
+      for (const l of reviewLines(review)) out(l);
+      out(`Vault id: ${vault.id} (a later run of this vault uses the same id; --vault ${vault.id} keeps it if the folder is renamed)`);
+      out(`Target: your private Personal space at ${opt.target.origin}`);
+      out("\nDry run: nothing was sent. --preview signs in and asks the server which notes it would refuse, still writing nothing.");
+      out("Add --write to import; your browser opens to approve it.");
+    }
+    return { mode: "dry-run", notes: folder.docs.length, sections: folder.sections, secrets: review, vault };
+  }
+  if (folder) for (const l of folderLines(folder)) out(l);
   if (folder && folder.docs.length === 0) throw new Error("there are no notes to import in that folder");
+  if (folder && opt.mode === "write" && review.undecided > 0) {
+    throw new Error(`${review.undecided} secret hit(s) in ${review.groups.filter((g) => g.decided.undecided).length} group(s) have no answer yet. Run the dry run, ask the person about each group, then answer with --keep <id> or --remove <id> (--remove-unreviewed removes the rest). Nothing was sent.`);
+  }
   const session = await signIn2(opt.target.origin, { out, fetchImpl });
   try {
     const api = apiClient(opt.target.origin, session.auth, { fetchImpl });
-    return opt.mode === "undo" ? await undo(api, opt, out) : await write(api, opt, folder, out, now);
+    if (opt.mode === "undo") return await undo(api, opt, out);
+    if (opt.mode === "preview") return await preview(api, opt, folder, vault, review, out);
+    return await write(api, opt, folder, vault, review, out, now);
   } finally {
     await session.revoke().catch(() => {
     });
@@ -4695,15 +5213,34 @@ async function undo(api, opt, out) {
   for (const n of r.notes ?? []) if (!r.line.includes(n)) out(n);
   return { mode: "undo", status: r.status, counts: r.counts };
 }
-async function write(api, opt, folder, out, now) {
+async function preview(api, opt, folder, vault, review, out) {
+  const bucket = await personalBucket(api);
+  out(`Target: ${bucket.space.name} (private, only yours), bucket ${bucket.name}`);
+  const r = await importVault(api, bucket, folder.docs, { vaultId: vault.id, label: "Import preview (nothing written)", dryRun: true });
+  const o = r.outcome;
+  out(`Server preview, nothing written: would write ${o.written ?? 0}, already there ${o.unchanged ?? 0}, changed since an earlier import ${o.changed ?? 0}, would refuse ${r.refused.length}.`);
+  if (r.refused.length) {
+    out(`Predicted refusals by reason: ${list(r.refusedReasons)}`);
+    for (const x of r.refused) out(`  ${x.reason}: ${x.path}`);
+  }
+  const lines = r.masked.reduce((a, m) => a + m.lines.length, 0);
+  if (r.masked.length) {
+    out(`Lines that read like an instruction to an AI (replaced by a placeholder line, the note kept): ${lines} line(s) in ${r.masked.length} note(s)`);
+    for (const m of r.masked) out(`  ${m.path}: line ${m.lines.join(", ")}`);
+  } else out("No line reads like an instruction to an AI.");
+  const result = { mode: "preview", outcome: o, refused: r.refused, masked: r.masked, vault: r.vault };
+  if (opt.json) out(JSON.stringify(result, null, 2));
+  return result;
+}
+async function write(api, opt, folder, vault, review, out, now) {
   const bucket = await personalBucket(api);
   out(`Target: ${bucket.space.name} (private, only yours), bucket ${bucket.name}`);
   let runId = null;
   let result;
   try {
     result = await importVault(api, bucket, folder.docs, {
-      vaultId: vaultId(folder.root),
-      label: `Notes import ${now().toISOString().slice(0, 10)}: ${basename2(folder.root)}`.slice(0, 200),
+      vaultId: vault.id,
+      label: `Notes import ${now().toISOString().slice(0, 10)}: ${basename3(folder.root)}`.slice(0, 200),
       onRun: (id) => {
         runId = id;
         out(`
@@ -4721,11 +5258,16 @@ ${undoCommand(opt, runId)}`, { cause: e });
   }
   const c = result.counts;
   out(`Written ${c.written}, already there ${c.unchanged}, changed since an earlier import ${c.changed}, refused ${result.refused.length}`);
-  out(`Sections written: ${c.sections}. Secrets the server removed on top: ${c.secretsRemoved}.`);
+  out(`Sections written: ${c.sections}. Secrets the server removed on top: ${c.secretsRemoved}. Secret hits kept as written (your answers): ${review.keep}.`);
+  if (result.masked.length) out(`Instruction-like lines replaced by a placeholder (notes kept): ${result.masked.reduce((a, m) => a + m.lines.length, 0)} in ${result.masked.length} note(s)`);
   if (result.refused.length) out(`Refused by reason: ${list(result.refusedReasons)}`);
-  if (opt.showRefused) for (const r of result.refused) out(`  ${r.reason}: ${r.path}`);
-  else if (result.refused.length) out("  (--show-refused names them)");
+  if (opt.showRefused) {
+    for (const r of result.refused) out(`  ${r.reason}: ${r.path}`);
+    for (const m of result.masked) out(`  masked: ${m.path}: line ${m.lines.join(", ")}`);
+  } else if (result.refused.length) out("  (--show-refused names them)");
   if (c.changed) out("Changed notes were NOT updated. To refresh: undo the run that wrote them, then import again.");
+  out(`
+Vault: ${vault.id} (source ${result.vault.source}, hash ${result.vault.hash}). A later run on this vault (another group of notes, or the files) reuses it: save this line.`);
   if (c.written) {
     const done = await searchable(api);
     out(done ? "Search index: up to date." : "Search index: still working; the notes show up in search as it catches up.");
@@ -4737,7 +5279,7 @@ ${undoCommand(opt, result.runId)}`);
     out(`
 Run id: ${result.runId}. It added nothing, so there is nothing to keep or undo for it.`);
   }
-  return { mode: "write", runId: result.runId, counts: c, refused: result.refused.length };
+  return { mode: "write", runId: result.runId, counts: c, refused: result.refused.length, masked: result.masked.length, vault: result.vault, kept: review.keep };
 }
 var started = () => {
   try {

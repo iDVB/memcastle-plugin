@@ -12,6 +12,23 @@ Memcastle memory for Claude Code. The plugin:
   buckets, the series you log to, catalogs, pinned items, names, this week's saves. Claude then needs no
   `memory_context` call. Details below.
 
+- **Imports your notes** (`skills/import/`, `bin/memcastle-import`): "import my notes from ~/Notes". See below.
+
+## Importing a folder of notes
+
+The `memcastle:import` skill runs `bin/memcastle-import` on your machine: any folder of Markdown, Obsidian vaults
+included. It shows a dry run first, and on a yes your browser opens to approve the sign-in (no token to make or paste).
+
+- The folder is only read. Hidden folders (`.obsidian`, `.git`, `.trash`), links and attachments are left out.
+- Secrets are removed on your machine before a note is sent.
+- Notes go into your private Personal space. Running it again skips what is already there.
+- Every run has an id; `memcastle-import --undo <run id>` takes it out again.
+
+It needs a shell and Node 20 or newer, so it works in Claude Code but not in chat-only clients.
+
+**Both files are generated or plugin-only.** `bin/memcastle-import.mjs` is built from `apps/hub-api/scripts/import-sb/`
+(`pnpm gen:import`; the test suite fails when it is stale). `skills/import/` is edited here.
+
 ## The session digest hook
 
 - **What it sends:** nothing you type. On each prompt (`UserPromptSubmit`), the hook calls the Memcastle server's
@@ -55,7 +72,7 @@ to the normal check. The plugin can't add these rules for you: Claude Code reads
 
 ## Where the skill comes from
 
-`skills/memory/` is **generated**. Don't edit it here. The one source is `apps/hub-api/skills/memory/`, which hub-api
+`skills/memory/` is **generated** (`skills/import/` is not; see above). Don't edit it here. The one source is `apps/hub-api/skills/memory/`, which hub-api
 also serves over MCP (`skill://memcastle/memory/SKILL.md`, the Skills extension). To change the skill:
 
 ```sh
@@ -91,7 +108,7 @@ Published at https://github.com/iDVB/memcastle-plugin (a marketplace with this p
 ```
 
 The public repo is a copy of this folder plus its own README and `.claude-plugin/marketplace.json`; for now it is
-synced by hand (re-copy `.claude-plugin/`, `.mcp.json`, `hooks/` and `skills/` into its `plugin/`). To try a local change, load
+synced by hand (re-copy `.claude-plugin/`, `.mcp.json`, `bin/`, `hooks/` and `skills/` into its `plugin/`). To try a local change, load
 it for one session:
 
 ```sh
