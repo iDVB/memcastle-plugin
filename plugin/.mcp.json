@@ -2,7 +2,7 @@
   "mcpServers": {
     "memcastle": {
       "type": "http",
-      "url": "https://api.memcastle.com/mcp",
+      "url": "${MEMCASTLE_MCP_URL:-https://api.memcastle.com/mcp}",
       "headers": {
         "X-Memcastle-Skills": "plugin"
       }

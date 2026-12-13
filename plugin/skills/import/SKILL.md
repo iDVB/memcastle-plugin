@@ -1,125 +1,168 @@
 ---
 name: import
-description: Import a folder of Markdown or Obsidian notes into the person's Memcastle Personal space, or undo an earlier import. Use when they ask to import, load, move or bring their notes, vault or second brain into Memcastle, or to undo an import.
+description: Import a folder of Markdown or Obsidian notes (a vault, a second brain) into Memcastle, or undo an import.
 ---
 
-# Import notes into Memcastle
+# Import a folder into Memcastle
 
 The program is `${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import` (needs Node 20 or newer). It reads the folder on this
 machine, never changes it, and writes only to the person's private Personal space. It signs in by itself in their
-browser. Never ask for a token, key or password, and never create one.
+browser, once. Never ask for a token, key or password, and never create one.
 
 Don't open or read the notes yourself: the program does, and reading them costs the person tokens. Everything you need
-comes from its dry run. Use `--json` to read it (counts, folders, groups and links; it holds no note text and no secret
-value). A vault is not one thing: it holds the person's own notes, other people's words, machine extractions,
-templates, tool docs and agent files, and each gets its own default (below). Notes now, files later: only Markdown
-notes are sent. Every other file is classed and counted, and a later files run attaches each to its note.
+comes from its dry run (`--json`: counts, folders, groups and links; no note text, no secret value).
+
+One import takes the whole folder: notes, the files that belong to them (PDFs, images, recordings) stored and linked to
+their notes, and loose files. Code, hidden folders and agent instruction files (`AGENTS.md`, `CLAUDE.md`, …) are
+skipped. One import is one id, and it is undone as one.
 
 ## Import
 
 1. **Folder.** Use the one they named; otherwise ask which folder.
-2. **Dry run** (sends nothing, no sign-in):
+2. **Dry run** (sends nothing, no sign-in, a few seconds):
 
    ```sh
    "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --json
    ```
 
-3. **Plan table.** From the evidence per folder, show **one table** with a line for every folder and a plan for each.
-   Decide the role from the evidence, never the folder's name alone:
+3. **One plan table**, one line per top-level folder from `evidence.folders` (notes, files held) and the totals from
+   `plan.totals`. Decide "Looks like" from the evidence, not the folder's name alone:
 
    ```text
-   Folder        Notes  Sections  Looks like            Plan
-   Projects         31       410  your notes            import
-   Clippings        40       610  other people's words  import as sources (untrusted)
-   Statements      300     1,200  machine extractions   own run, after the first   ← question
-   Templates         4         6  templates             skip
-   tools             8        70  tool docs             skip                       ← question
-   AGENTS.md         1         -  agent instructions    skip (never stored as memory)
+   Folder        Notes  Files        Looks like            Plan
+   Projects         31  12 (4 MB)    your notes            import, 12 files stored with their notes
+   Clippings        40  -            other people's words  import as sources (untrusted)
+   Statements      300  290 (60 MB)  machine extractions   import as sources, files stored
+   Misc              0  40 (9 MB)    loose files           stored as files
+
+   In all: 371 notes, 342 files (73 MB) stored, 90 skipped. Every one of the 1,177 files is on a line.
    ```
 
-   | Looks like | Evidence | Default |
-   |---|---|---|
-   | your notes | prose, your own keys (`type`, `status`, `tags`), no source keys | import |
-   | daily notes | dates in the file names | import (dated by the name) |
-   | archive | folder or `status` says archived | import |
-   | other people's words | `source keys` such as `url`, `source`, `author`, `clipped`, `published`, `attendees` | import as source documents, **untrusted** (`--untrusted <path>`) |
-   | machine extractions | many same-shaped notes with shared source keys, `files held` of the same names | its own run, after the main one (asked) |
-   | templates | most notes hold `{{ }}` or `<% %>` placeholders | skip (`--exclude`) |
-   | tool docs | the folder is mostly code, with a manifest | skip; asked only when your notes refer to it |
-   | maps, indexes | a note that is mostly links | import |
-   | change logs | many dated headings of bookkeeping | skip |
-   | agent instruction files | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SKILL.md`, `PROMPT.md` | skipped by the program, never stored |
+   Use `looks` from the wizard items for the folders listed there; `plan.groups` has the undo groups (notes, sources,
+   extractions, tools, reference, files, datasets). Say if `accounting.balanced` is false, or `limits.problems` is
+   not empty (nothing is sent until the folder fits: leave something out with `--exclude "<path>"`).
+   Files over 2 GiB are named in `limits.bringLater` and left for a later upload.
 
-   Every file in the folder is on one line of the plan: imported, held for the files run, or skipped with a reason. The
-   dry run's `accounting` must say it adds up.
+4. **Wizard items.** `wizard` lists each folder that does not look like notes (code and tools, templates, generated
+   indexes, change logs, agent handoffs, folders hidden from Obsidian search). For each, say its name, what it looks
+   like (`looks`, the counts) and its default (`default`: skip, or whatever `choice` says), then ask "anything to
+   change?". The person can pick, per item: **skip**, **files** (stored as files, not read as notes), **notes**
+   (read as notes; READMEs included) or **later** (left out now, said in the summary). Record each change with
+   `--choose <id>=<answer>`, using the item's `id`, and add it to every later command:
 
-4. **Ask only what you can't assume** (at most three questions in one message; say the count and the evidence each
-   time, e.g. "300 notes that all carry the same sync keys"). Priority: secrets, machine extractions, a large body of
-   other people's words (50 notes or more, or a quarter of the sections), tool docs your notes refer to, notes with no
-   date (`undated`: imported undated unless they say otherwise). State the rest and ask "anything to change?".
-   Never asked: archive (labelled), oversize notes, PARA folders, hidden folders (never read), file times when most
-   notes share one day.
-5. **Secret review (required before any import).** The detectors have false positives (a Drive link's `resourcekey`,
-   a listing link's `token=`), and a value removed by mistake is lost context. The dry run lists every hit in **groups**
-   (same rule and key), each with a count, the rule, 2–3 sample links, the line and a masked preview. Show the groups
-   with their links (the person clicks to see the note) and ask per group (or per hit, using its `h-` id):
-   **"false positive, keep it as written"** or **"real secret, remove it"**. Note when a hit is in a note's
-   frontmatter. Record each answer, then dry run again:
+   ```sh
+   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --choose <id>=notes --json
+   ```
+
+5. **Questions: at most three in one message**, each with its count and evidence. Ask only where a wrong default costs
+   something: a group of **machine extractions of 50 notes or more** (or a quarter of all sections): "import them as
+   sources, in a group you can undo alone, or leave them out?" (leave out with `--exclude "<folder>"`); and **notes with
+   no trustworthy date** when under 80% are dated: "import them undated?" (default yes). State everything else with
+   "anything to change?": other people's words come in as untrusted sources (`--trusted "<path>"` changes one folder),
+   tool docs, reference-only notes, files, limits, split oversize notes.
+   Never ask about archive notes, hidden folders, or file times.
+
+   The dry run's `questions` object has the words for each (`secrets`, `extractions`, `notNotes`, `undated`): when you
+   ask one, say what each answer gets and costs from its `options`, as written, and give its `learn` link.
+6. **Secret review (required).** The detectors have false positives (a Drive link's `resourcekey`, a listing link's
+   `token=`), and a value removed by mistake is lost context. The dry run's `secrets.groups` lists each group (same
+   rule and key) with a count, the rule, 2–3 sample `link`s (the person clicks to see the note), the line and a masked
+   preview. Show them and ask per group (or per hit, with its `h-` id): **"false positive, keep it as written"** or
+   **"real secret, remove it"**. Say when a hit is in a note's frontmatter. Record the answers, then dry run again:
 
    ```sh
    "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --keep g-1a2b3c4d --remove g-5e6f7a8b
    ```
 
-   Answers are kept as hashes in a review file, never as values, so later runs don't ask again. If the person doesn't
-   answer a group, the default is **remove**: record it with `--remove <id>`, or `--remove-unreviewed` for everything
-   left. The import does not start while any hit has no answer. Never print or ask for a secret's value.
-6. **Preview** (signs in, nothing written): the server's own checks over every note, after the person approves in the
-   browser.
+   Answers are kept as hashes in a review file, never as values, so later runs don't ask again. Unanswered groups
+   default to **remove**: `--remove <id>`, or `--remove-unreviewed` for everything left. The import does not start while
+   a hit has no answer. Never print or ask for a secret's value.
+7. **Sort it.** The dry run's `sortIt` (null when there is nothing to ask) is what it found that could be kept as
+   more than note text: readings and diaries, lists of things, groups of notes for their own bucket, shared
+   checklists. Show it as one block: `intro`, then each `items` entry (`line`, its `answer`, its `learn` link), then the
+   `notSorted` lines. For what an answer gets and costs them, use the gain and lose text in `answers` as written; don't
+   write your own. Then ask once: **"Keep these answers, or tell me which to change?"** Record each change with
+   `--sort <id>=yes` or `--sort <id>=no`, using the item's `id`.
+
+   Read the bucket names and team spaces from `memory_context`. Before the dry run, pass the Personal bucket names as
+   `--buckets`, and any folder or tag they asked to have in its own bucket as `--bucket-by`:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --preview
+   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --buckets "Health,Recipes" --bucket-by "Ideas" --json
    ```
 
-   It names notes the server would still refuse (a rule of the space, a guardrail) and the lines that read like an
-   instruction to an AI. Those lines are replaced by a placeholder and the note is kept. Ask whether to leave out
-   any refused note (`--exclude "<path>"`); the default is to import without it.
-7. **Import in runs, one per role group, only after a yes.** Each run is undone on its own. The first run takes the
-   person's own notes and other people's words; machine extractions (and tool docs, if wanted) are their own runs
-   afterwards. Pass the same `--exclude`, `--untrusted` and answers to each run's dry run and `--write`:
+   A checklist stays private unless they say yes to it, because other people read a team space. If they do, ask which
+   team space and bucket and pass both:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --exclude "Statements" --exclude "Templates" --untrusted "Clippings" --write
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --include "Statements" --write
+   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --sort <id>=yes --team "Smiths/Lists" --json
    ```
 
-   Their browser opens to approve it (they approve "Send documents and transcripts in" and "Read your memories", for
-   their Personal space only). It waits up to 5 minutes for that and a large folder takes several more, so run it in
-   the background, or with a timeout of at least 10 minutes, and read its output. If no browser opened, give them the
-   link it printed. A note already imported shows as "already there" and stays with its first run.
-8. **Save the run** with `memory_remember` (Personal), one memory per run: the folder, the date, the **vault line it
-   printed (`Vault: <id> (source …, hash …)`)**, the `--include` / `--exclude` / `--untrusted` flags used, the counts,
-   the run id and "undo with the memcastle:import skill". The vault id is what lets a later run (the next group, or the
-   files) land on the same vault even if the folder is renamed: pass `--vault <id>` then. Skip this if the run added
-   nothing. Then tell them the counts, what was masked, and anything refused (`--show-refused` names those notes).
-9. After the first run, suggest a few real questions to try against it before the next run goes in.
+   The sign-in page then names the team bucket, how many notes go there and who can read them; it lets the importer add
+   those notes and read nothing else of the team's. They can also approve only their private space there, and every note
+   stays private. Attached files stay private either way. A team bucket that asks for approval can't take an import.
 
-Running it again is safe: unchanged notes are skipped. Notes changed since an earlier import are not updated; to
-refresh them, undo that run and import again.
+8. **Import, one command, only after a yes.** Pass the same `--choose`, `--exclude`, `--trusted`, `--keep`, `--remove`,
+   `--sort`, `--sort-as`, `--team`, `--buckets` and `--bucket-by` you used in the dry run:
 
-## Undo
+   ```sh
+   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --write
+   ```
 
-Find the run id (`memory_recall` "notes import run id"), confirm with the person which import to remove, then:
+   Their browser opens once to approve it (they approve "Send documents and transcripts in" and "Read your memories",
+   for their Personal space only); if no browser opened, give them the link it printed. It waits up to 5 minutes for
+   that, and a large folder takes several more, so **run it in the background** (or with a timeout of at least 10
+   minutes) and read its output file. It prints a line when each phase starts (checking files, sending notes, sending
+   files, finishing, indexing) and one progress line every 10 seconds:
+   `Importing [██████░░░░░░] 54% · notes 230/385 · files 140/692 (31/134 MB) · 1m40s, about 1m30s left`
+   (the time left shows from 5%). **Relay the latest progress line to the person every 30–60 seconds, and when the
+   phase changes, until it is done**, so they see it moving; read the file's last line rather than waiting on the
+   command. Notes are searchable within about a minute; the files go in last.
+   If it stops with "named almost like one found in the notes" or "A catalog found in the notes needs an answer",
+   nothing was sent. Ask them each question it prints ("You already log weigh_in. Put these 42 rows there?") and run
+   it again with the `--sort-as` or `--sort` it gives for their answer.
+9. **If it stopped** (a closed laptop, no network, an error): nothing was undone. Run **the same command again**: it
+   finds the open import, says what is already in, and continues. An import left for 24 hours can still be continued.
+10. **Save the import** with `memory_remember` (Personal), **one memory per import**: the folder, the date, the import id
+   (`Run id:`), the **vault line it printed** (`Vault: <id> (source …, hash …)`), the options used (`--choose`,
+   `--exclude`, `--trusted`, `--sort`), the groups with their counts, and "undo with the memcastle:import skill". Skip this if
+   it added nothing. Then give them the summary in a few lines: counts per group, files stored, what was masked, what
+   was refused (`--show-refused` names those notes).
+11. Suggest a few real questions to try against it.
+
+Running it again is safe: unchanged notes and files already stored are not sent again. Notes changed since an earlier
+import are not updated; to refresh them, undo that import and import again.
+
+## Undo, and getting a file back
+
+Find the import id (`memory_recall` "notes import id"), confirm with the person which import to remove, then:
 
 ```sh
-"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <run id>
+"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <import-id>
 ```
 
-Their browser opens to approve it. Only the person who ran an import can undo it. Then update the saved memory with
-`memory_update` to say it was undone.
+To take out one group (and the files that belong to it) and leave the rest:
+
+```sh
+"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <import-id> --group <group>
+```
+
+Their browser opens to approve it. Only the person who ran an import can undo it; undone notes and files can be
+recovered for 7 days. If the import put notes in a team bucket, the sign-in asks for that bucket again. On another
+computer add `--team "Smiths/Lists"`: without it the private part is undone, the team notes stay, and the output says
+the command that takes them out. Then update the saved memory with `memory_update` to say what was undone.
+
+A stored file comes back with the handle shown beside its note (`original ↗f9Q1`), saved in the current folder or
+where `--to` says:
+
+```sh
+"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --get <handle> --to "<file>"
+```
 
 ## If it fails
 
 - **`403` at `/v1/imports`:** they didn't approve "Send documents and transcripts in". Run it again.
-- **"another import is still running":** undo that run, or wait for it to finish.
-- **"secret hit(s) … have no answer yet":** do step 5.
-- A partial run is undone automatically; if the output says it couldn't be, run the undo command it printed.
+- **"another import is still running":** continue it with the same command, or undo it.
+- **"secret hit(s) … have no answer yet":** do step 6.
+- **"over the import limits":** the plan says what to leave out (`--exclude "<path>"`); nothing was sent.
+- **Not enough room in the space:** it says so before anything is written; nothing was sent.

@@ -1,6 +1,6 @@
 ---
 name: memory
-description: How to use Memcastle, this person's memory (their Personal space and their team's shared space). Use when the person says remember, recall, "what did we decide", "where did I put", "don't save that" or "undo that"; when they ask anything about themselves, their people, their work, their preferences or past decisions; and when they state a fact, decision, preference or dated event that belongs with what is already stored.
+description: Memcastle, this person's memory, in depth. Use for remember / recall / "don't save that" / "undo that" requests, team writes, catalogs, series, or how Memcastle works.
 ---
 
 # Memcastle memory
@@ -213,7 +213,18 @@ agents: repeat the refusal and point the person to Search & forget in the Memcas
   past values: `view: "timeline"`. Each item's `cardId` is its receipt id for `memory_undo`. Don't also
   `memory_remember` what `thing_save` saved.
 
-## 11. Slow calls or permission prompts (Claude Code)
+## 11. Arguments the tool list leaves out
+
+To keep every session small, `memory_recall` and `memory_remember` list only the arguments most turns need. These
+also work:
+- `memory_recall`: `kinds` (fact, note, event, instruction), `limit` (1–25, default 10), `asOf` (an ISO time: what was
+  true then), `history: true` (include replaced versions).
+- `memory_remember`: `pinned`, `expiresAt`, `validTo` (and `about.validFrom` / `about.validTo`: alone, `validTo` says
+  a fact ended), `reason`, `said` (the person's words, checked against their save/skip phrases), `space`, and
+  `propose: true` with a `bucketId` (ask that bucket's writers to approve it instead of saving).
+- Before a write to a team's shared bucket, read `references/team-write.md`.
+
+## 12. Slow calls or permission prompts (Claude Code)
 
 In Claude Code, each Memcastle call the person hasn't allowed waits for a permission check: about 0.4 s in auto
 mode, or a prompt in manual mode. If they ask why Memcastle is slow or keeps asking, here is what to tell them:
