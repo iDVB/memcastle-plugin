@@ -17,17 +17,40 @@ Memcastle memory for Claude Code. The plugin:
 ## Importing a folder of notes
 
 The `memcastle:import` skill runs `bin/memcastle-import` on your machine: any folder of Markdown, Obsidian vaults
-included. It shows a dry run first, and on a yes your browser opens to approve the sign-in (no token to make or paste).
+included. It shows one plan first (every file in the folder on a line), asks only what it can't assume, and on a yes your
+browser opens once to approve the sign-in (no token to make or paste).
 
-- The folder is only read. Hidden folders (`.obsidian`, `.git`, `.trash`), links and attachments are left out.
-- Secrets are removed on your machine before a note is sent.
-- Notes go into your private Personal space. Running it again skips what is already there.
-- Every run has an id; `memcastle-import --undo <run id>` takes it out again.
+- The folder is only read. Hidden folders (`.obsidian`, `.git`, `.trash`), code and agent instruction files are left
+  out; the PDFs, images and recordings that belong to your notes are stored and linked to them.
+- Files elsewhere on your computer that your notes link to (a recording in `~/Capture`) are listed, and come in only if
+  you say so (`--outside bring`). A recording comes in as a file; the note you have stays its transcript.
+- The folder keeps its import id when you rename or move it. On another computer, `--vault <id>` keeps the same id.
+- Secrets are removed on your machine before a note is sent, after you have reviewed them.
+- Everything goes into your private Personal space in one import, with one id. If it stops, run the same command to
+  continue. Running it again skips what is already there.
+- `memcastle-import --undo <import id>` takes the whole import out again (`--group <group>` one part of it);
+  `memcastle-import --get <handle>` brings a stored file back.
 
 It needs a shell and Node 20 or newer, so it works in Claude Code but not in chat-only clients.
 
 **Both files are generated or plugin-only.** `bin/memcastle-import.mjs` is built from `apps/hub-api/scripts/import-sb/`
 (`pnpm gen:import`; the test suite fails when it is stale). `skills/import/` is edited here.
+
+## One plugin, more than one account
+
+The plugin holds no account. Which Memcastle account a session uses is decided by the sign-in, and Claude Code keeps
+that per config directory. To use a second account (for example a work one), run those sessions with their own
+`CLAUDE_CONFIG_DIR` and sign in once there. The plugin stays the same.
+
+`MEMCASTLE_MCP_URL` changes the server the plugin connects to (default `https://api.memcastle.com/mcp`), for a
+non-production server.
+
+## What it costs per session
+
+Every session loads `memory_recall`, `memory_remember`, the server instructions and the two skill descriptions:
+about 1.4k tokens (measured with `/context`, 2026-12-12). The other tools (`memory_update`, `thing_save`,
+`collection_log`, `memory_context`, reminders, undo and so on) stay behind tool search until a turn needs one. The
+digest adds up to ~500 tokens once, on the first prompt.
 
 ## The session digest hook
 

@@ -14,7 +14,8 @@ comes from its dry run (`--json`: counts, folders, groups and links; no note tex
 
 One import takes the whole folder: notes, the files that belong to them (PDFs, images, recordings) stored and linked to
 their notes, and loose files. Code, hidden folders and agent instruction files (`AGENTS.md`, `CLAUDE.md`, …) are
-skipped. One import is one id, and it is undone as one.
+skipped. Files elsewhere on the computer that notes link to come in only if the person says so (step 5). One import is
+one id, and it is undone as one.
 
 ## Import
 
@@ -57,13 +58,31 @@ skipped. One import is one id, and it is undone as one.
 5. **Questions: at most three in one message**, each with its count and evidence. Ask only where a wrong default costs
    something: a group of **machine extractions of 50 notes or more** (or a quarter of all sections): "import them as
    sources, in a group you can undo alone, or leave them out?" (leave out with `--exclude "<folder>"`); and **notes with
-   no trustworthy date** when under 80% are dated: "import them undated?" (default yes). State everything else with
+   no trustworthy date** when under 80% are dated: "import them undated?" (default yes); and **files outside the
+   folder** that notes link to (below). State everything else with
    "anything to change?": other people's words come in as untrusted sources (`--trusted "<path>"` changes one folder),
    tool docs, reference-only notes, files, limits, split oversize notes.
    Never ask about archive notes, hidden folders, or file times.
 
-   The dry run's `questions` object has the words for each (`secrets`, `extractions`, `notNotes`, `undated`): when you
-   ask one, say what each answer gets and costs from its `options`, as written, and give its `learn` link.
+   The dry run's `questions` object has the words for each (`secrets`, `extractions`, `notNotes`, `undated`,
+   `outsideFiles`): when you ask one, say what each answer gets and costs from its `options`, as written, and give its
+   `learn` link.
+
+   **Files outside the folder.** When `questions.outsideFiles` is there, some notes link to files elsewhere on this
+   computer (a recording in `~/Capture`, a scan in `~/Documents`). Say how many notes and files, the folders they are
+   in (`outside.folders`), and the missing ones (`outside.missing`, with the note that names each), then ask "bring
+   them in too, or leave them where they are?" (default leave). Some are never brought, and are in
+   `outside.notBrought` with a `reason`: `outsideHome` (only files in the home folder come in), `overFileLimit`,
+   `sameName` (another file has its name, so a link could reach the wrong one), and `severalRecordings`. A note has
+   one recording or none: when a note points to more than one recording or video (often the chunks of a recording
+   that was never joined), none of them comes in, and `outside.several` names the note and its files. Tell the
+   person to point that note at the one joined file and run again; never pick one for them. A recording or video
+   comes in as a file linked to its note, and the note already there stays its transcript: nothing is transcribed.
+   For bring, add `--outside bring` to every later command:
+
+   ```sh
+   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --outside bring --json
+   ```
 6. **Secret review (required).** The detectors have false positives (a Drive link's `resourcekey`, a listing link's
    `token=`), and a value removed by mistake is lost context. The dry run's `secrets.groups` lists each group (same
    rule and key) with a count, the rule, 2–3 sample `link`s (the person clicks to see the note), the line and a masked
@@ -103,7 +122,7 @@ skipped. One import is one id, and it is undone as one.
    stays private. Attached files stay private either way. A team bucket that asks for approval can't take an import.
 
 8. **Import, one command, only after a yes.** Pass the same `--choose`, `--exclude`, `--trusted`, `--keep`, `--remove`,
-   `--sort`, `--sort-as`, `--team`, `--buckets` and `--bucket-by` you used in the dry run:
+   `--sort`, `--sort-as`, `--team`, `--buckets`, `--bucket-by` and `--outside` you used in the dry run:
 
    ```sh
    "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --write
@@ -125,13 +144,18 @@ skipped. One import is one id, and it is undone as one.
    finds the open import, says what is already in, and continues. An import left for 24 hours can still be continued.
 10. **Save the import** with `memory_remember` (Personal), **one memory per import**: the folder, the date, the import id
    (`Run id:`), the **vault line it printed** (`Vault: <id> (source …, hash …)`), the options used (`--choose`,
-   `--exclude`, `--trusted`, `--sort`), the groups with their counts, and "undo with the memcastle:import skill". Skip this if
+   `--exclude`, `--trusted`, `--sort`, `--outside`), the groups with their counts, and "undo with the memcastle:import skill". Skip this if
    it added nothing. Then give them the summary in a few lines: counts per group, files stored, what was masked, what
    was refused (`--show-refused` names those notes).
 11. Suggest a few real questions to try against it.
 
 Running it again is safe: unchanged notes and files already stored are not sent again. Notes changed since an earlier
-import are not updated; to refresh them, undo that import and import again.
+import are not updated; to refresh them, undo that import and import again. A later run with `--outside bring` links
+the files it brings to the notes an earlier import already has.
+
+**Which folder it is.** The dry run's `Vault id:` line says how the folder was recognised. The id stays with the
+folder on this computer, even if it is renamed or moved. On another computer, pass the id from the saved memory with
+`--vault <id>`, or the same notes come in a second time.
 
 ## Undo, and getting a file back
 

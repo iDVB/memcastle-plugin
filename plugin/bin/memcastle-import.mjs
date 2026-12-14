@@ -145,10 +145,9 @@ ${url}
 
 // scripts/import-sb/import-run.mjs
 import { createHash as createHash3 } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { open } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, extname, join as join2 } from "node:path";
+import { createReadStream, createWriteStream, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, readdirSync, renameSync as renameSync2, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { open, stat } from "node:fs/promises";
+import { basename as basename2, extname, join as join3 } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -195,9 +194,9 @@ function seedPages(docs, maxBytes = 2e5) {
   if (cur.length) pages.push(cur);
   return pages;
 }
-async function seedImport(mc, docs, { vaultId: vaultId2, label: label2, bucket, dryRun = false }) {
+async function seedImport(mc, docs, { vaultId, label: label2, bucket, dryRun = false }) {
   const root = bucket ?? (await spaceGuard(mc)).root;
-  const run = (await mc.api.ok("POST", "/v1/imports", { bucketId: root.id, source: "obsidian", vaultId: vaultId2, label: label2 })).json;
+  const run = (await mc.api.ok("POST", "/v1/imports", { bucketId: root.id, source: "obsidian", vaultId, label: label2 })).json;
   const outcome = {};
   const refused = [];
   const masked = [];
@@ -247,6 +246,89 @@ async function waitIndexed(mc, { timeoutMs = 20 * 6e4 } = {}) {
   throw new Error("index did not drain in time");
 }
 
+// scripts/import-sb/vault-id.mjs
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname as dirname2, join as join2 } from "node:path";
+var memcastleHome = () => process.env.MEMCASTLE_HOME || join2(homedir(), ".memcastle");
+var defaultVaultsFile = () => join2(memcastleHome(), "vaults.json");
+var pathVaultId = (real) => `v-${sha(real.normalize("NFC"), 24)}`;
+var legacyVaultId = (root) => `folder-${sha(basename(root).normalize("NFC").toLowerCase())}`;
+var fileOf = (dir, id) => join2(dir, `${id.replace(/[^\w.-]/g, "_")}.json`);
+var readJson = (file) => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+};
+var writeJson = (file, value) => {
+  mkdirSync(dirname2(file), { recursive: true, mode: 448 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}
+`, { mode: 384 });
+  renameSync(tmp, file);
+};
+var idOf = (real) => {
+  try {
+    const st = statSync(real);
+    return { dev: st.dev, ino: st.ino };
+  } catch {
+    return null;
+  }
+};
+function loadVaults(file) {
+  const j = readJson(file);
+  return j?.version === 1 && Array.isArray(j.vaults) ? j.vaults.filter((v) => v && typeof v.id === "string" && typeof v.path === "string") : [];
+}
+function rememberVault(file, id, real) {
+  const at = idOf(real);
+  const vaults = loadVaults(file).filter((v) => v.path !== real && v.id !== id);
+  vaults.push({ id, path: real, ...at ?? {} });
+  writeJson(file, { version: 1, vaults });
+}
+function legacyFits(real, files) {
+  const there = files.filter((f) => f.json);
+  if (!there.length) return null;
+  const roots = there.map((f) => f.json.root).filter((r) => typeof r === "string");
+  if (roots.length) return roots.includes(real) ? "recorded" : false;
+  const paths = there.flatMap((f) => f.json.notes && typeof f.json.notes === "object" ? Object.keys(f.json.notes) : []);
+  if (!paths.length) return "claim";
+  const sample = [...new Set(paths)].sort().slice(0, 20);
+  const found = sample.filter((p) => !p.split("/").includes("..") && existsSync(join2(real, p))).length;
+  return found * 2 >= sample.length ? "claim" : false;
+}
+function resolveVault(real, { vault, stateDir, reviewDir, vaultsFile = defaultVaultsFile(), claim = true } = {}) {
+  if (vault) return { id: vault, how: "flag" };
+  const vaults = loadVaults(vaultsFile);
+  const known = vaults.find((v) => v.path === real);
+  if (known) return { id: known.id, how: "known" };
+  const at = idOf(real);
+  const moved = at && vaults.find((v) => v.dev === at.dev && v.ino === at.ino && !existsSync(v.path));
+  if (moved) return { id: moved.id, how: "moved", was: moved.path };
+  const legacy = legacyVaultId(real);
+  const files = [stateDir && fileOf(stateDir, legacy), reviewDir && fileOf(reviewDir, legacy)].filter(Boolean).map((file) => ({ file, json: readJson(file) }));
+  const fits2 = legacyFits(real, files);
+  if (fits2 === "recorded") return { id: legacy, how: "legacy" };
+  if (fits2 === "claim") {
+    if (claim) {
+      for (const f of files) if (f.json && typeof f.json === "object") writeJson(f.file, { ...f.json, root: real });
+    }
+    return { id: legacy, how: "legacy" };
+  }
+  return { id: pathVaultId(real), how: "new" };
+}
+function vaultLine(v) {
+  const how = {
+    flag: "given with --vault",
+    known: "this folder, imported from this computer before",
+    moved: `this folder, imported before from ${v.was}`,
+    legacy: "this folder, imported before this computer kept a list of folders",
+    new: "a folder not imported from this computer before"
+  }[v.how];
+  return `Vault id: ${v.id} (${how}). A later run of this folder uses the same id, even if you rename or move it; on another computer, --vault ${v.id} keeps it.`;
+}
+
 // scripts/import-sb/import-run.mjs
 var PART_SIZE = 50 * 1024 ** 2;
 var BATCH = 500;
@@ -271,9 +353,16 @@ var MIME = {
   ".mp3": "audio/mpeg",
   ".m4a": "audio/mp4",
   ".wav": "audio/wav",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/opus",
   ".mp4": "video/mp4",
+  ".m4v": "video/x-m4v",
   ".mov": "video/quicktime",
   ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
   ".csv": "text/csv",
   ".txt": "text/plain",
   ".json": "application/json",
@@ -285,11 +374,11 @@ var MIME = {
 var mimeOf = (path) => MIME[extname(path).toLowerCase()];
 var mb = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`;
 var clock = (ms) => `${Math.floor(ms / 6e4)}m${String(Math.floor(ms / 1e3) % 60).padStart(2, "0")}s`;
-var defaultStateDir = () => join2(homedir(), ".memcastle", "import-state");
-var stateFile = (dir, vaultId2) => join2(dir, `${vaultId2.replace(/[^\w.-]/g, "_")}.json`);
-function loadState(dir, vaultId2) {
+var defaultStateDir = () => join3(memcastleHome(), "import-state");
+var stateFile = (dir, vaultId) => join3(dir, `${vaultId.replace(/[^\w.-]/g, "_")}.json`);
+function loadState(dir, vaultId) {
   try {
-    const s = JSON.parse(readFileSync(stateFile(dir, vaultId2), "utf8"));
+    const s = JSON.parse(readFileSync2(stateFile(dir, vaultId), "utf8"));
     return s && typeof s === "object" && s.version === 1 ? s : null;
   } catch {
     return null;
@@ -304,7 +393,7 @@ function findRun(dir, runId) {
   }
   for (const n of names.filter((x) => x.endsWith(".json"))) {
     try {
-      const s = JSON.parse(readFileSync(join2(dir, n), "utf8"));
+      const s = JSON.parse(readFileSync2(join3(dir, n), "utf8"));
       if (s?.version === 1 && s.runId === runId) return s;
     } catch {
     }
@@ -315,14 +404,14 @@ function teamPaths(folder) {
   const notes = new Set(folder.docs.map((d) => d.path));
   return new Set((folder.plan.sort ?? []).filter((f) => f.kind === "team" && f.answer === "yes").flatMap((f) => f.paths).filter((p) => notes.has(p)));
 }
-function stateWriter(dir, vaultId2, state, now) {
+function stateWriter(dir, vaultId, state, now) {
   let last = 0;
   const write2 = () => {
-    mkdirSync(dir, { recursive: true, mode: 448 });
-    const file = stateFile(dir, vaultId2);
+    mkdirSync2(dir, { recursive: true, mode: 448 });
+    const file = stateFile(dir, vaultId);
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state), { mode: 384 });
-    renameSync(tmp, file);
+    writeFileSync2(tmp, JSON.stringify(state), { mode: 384 });
+    renameSync2(tmp, file);
     last = now();
   };
   return {
@@ -429,7 +518,7 @@ async function readRange(path, start, length) {
       if (bytesRead === 0) break;
       got += bytesRead;
     }
-    if (got !== length) throw new Error(`${basename(path)} changed while it was read`);
+    if (got !== length) throw new Error(`${basename2(path)} changed while it was read`);
     return buf;
   } finally {
     await fh.close();
@@ -572,11 +661,19 @@ async function reportOf(api, runId) {
   } while (cursor);
   return { refused, masked };
 }
+function sourceTimes(st) {
+  const ok = (ms) => Number.isFinite(ms) && ms > 0 && ms <= Date.now() + 864e5;
+  const t = { ...ok(st.mtimeMs) ? { modifiedAt: Math.round(st.mtimeMs) } : {}, ...ok(st.birthtimeMs) ? { createdAt: Math.round(st.birthtimeMs) } : {} };
+  return Object.keys(t).length ? t : void 0;
+}
 async function runImport({ api, bucket, folder, vault, label: label2, origin, out = console.log, io = {}, sortAs = {}, team = null }) {
   const { stateDir = defaultStateDir(), wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, tty = false, write: write2 = () => {
   }, every } = io;
   const progress = progressLine({ tty, write: write2, out, every, now });
-  const items = folder.plan.files.filter((f) => f.kind === "file" && f.outcome === "store").map((f) => ({ ...f }));
+  const items = [
+    ...folder.plan.files.filter((f) => f.kind === "file" && f.outcome === "store").map((f) => ({ ...f, src: join3(folder.root, f.path) })),
+    ...folder.outside?.answer === "bring" ? folder.outside.items.map((f) => ({ path: f.path, size: f.size, group: f.group, kind: "file", outcome: "store", class: "outside", src: f.real })) : []
+  ];
   const docs = folder.docs;
   const sum = (a, k) => a.reduce((n, x) => n + x[k], 0);
   const s = { phase: "notes", notes: { done: 0, total: docs.length }, files: { done: 0, total: items.length }, bytes: { done: 0, total: sum(items, "size") }, finish: null };
@@ -584,7 +681,8 @@ async function runImport({ api, bucket, folder, vault, label: label2, origin, ou
   s.phase = "hash";
   for (const f of items) {
     try {
-      f.sha256 = await hashFile(join2(folder.root, f.path));
+      f.sha256 = await hashFile(f.src);
+      f.source = sourceTimes(await stat(f.src));
     } catch (e) {
       throw new Error(`cannot read ${f.path}: ${e.code ?? e.message}. Nothing was sent.`, { cause: e });
     }
@@ -613,8 +711,8 @@ async function runImport({ api, bucket, folder, vault, label: label2, origin, ou
     }
   }
   const { series, catalogs, buckets, bucketOfPath } = sortPlan(folder, sortAs, toTeam);
-  let state = { version: 1, api: origin, bucketId: bucket.id, vaultId: vault.id, status: "open", runId, planHash, startedAt: new Date(now()).toISOString(), notes: {}, handles: {} };
-  if (resumed) state = { ...old, planHash, notes: old.notes ?? {}, handles: old.handles ?? {} };
+  let state = { version: 1, api: origin, bucketId: bucket.id, vaultId: vault.id, root: folder.root, status: "open", runId, planHash, startedAt: new Date(now()).toISOString(), notes: {}, handles: {} };
+  if (resumed) state = { ...old, root: folder.root, planHash, notes: old.notes ?? {}, handles: old.handles ?? {} };
   if (toTeam.size) state.team = { to: team.to, paths: [...toTeam] };
   let run;
   if (!runId) {
@@ -648,14 +746,15 @@ Import run ${runId} started. If it is interrupted, run the same command to conti
       const chunk = items.slice(i, i + BATCH);
       const r2 = await api.call("POST", "/v1/files/batch", {
         items: chunk.map((f) => ({
-          name: basename(f.path),
+          name: basename2(f.path),
           size: f.size,
           sha256: f.sha256,
           ...mimeOf(f.path) ? { mime: mimeOf(f.path) } : {},
           alias: `import/${vault.id}/${sha(f.path, 32)}`,
           origin: { kind: "import", runId, group: f.group },
           process: "none",
-          path: f.path
+          path: f.path,
+          ...f.source ? { source: f.source } : {}
         }))
       });
       if (r2.status !== 200) throw errorOf("POST", "/v1/files/batch", r2);
@@ -800,7 +899,7 @@ ${t.line}`);
     const queue = items.filter((f) => f.todo);
     let stop = null;
     const send = async (f) => {
-      const abs = join2(folder.root, f.path);
+      const abs = f.src;
       const where = `/v1/files/${f.id}`;
       if (f.size <= PART_SIZE) {
         const r2 = await api.call("PUT", `${where}/content`, await readRange(abs, 0, f.size));
@@ -903,7 +1002,7 @@ function findHandle(dir, handle) {
   }
   for (const n of names.filter((x) => x.endsWith(".json"))) {
     try {
-      const s = JSON.parse(readFileSync(join2(dir, n), "utf8"));
+      const s = JSON.parse(readFileSync2(join3(dir, n), "utf8"));
       for (const [path, h] of Object.entries(s.handles ?? {})) if (h.handle === handle) return { id: h.id, path };
     } catch {
     }
@@ -931,10 +1030,10 @@ async function getFile(api, { id: ref, to, stateDir = defaultStateDir(), cwd = p
     const j = await res.json().catch(() => null);
     throw new Error(`GET /v1/files/…/content → ${res.status} ${j?.error?.code ?? ""}${j?.error?.message ? `: ${j.error.message}` : ""}`);
   }
-  const name = basename(found.path ?? nameFromDisposition(res.headers.get("content-disposition")) ?? found.id);
+  const name = basename2(found.path ?? nameFromDisposition(res.headers.get("content-disposition")) ?? found.id);
   if (!name || name === "." || name === "..") throw new Error("the file has no usable name: pass --to <file>");
-  const target2 = to ?? join2(cwd, name);
-  if (existsSync(target2)) throw new Error(`${target2} already exists: pass --to <another file>`);
+  const target2 = to ?? join3(cwd, name);
+  if (existsSync2(target2)) throw new Error(`${target2} already exists: pass --to <another file>`);
   const hash = createHash3("sha256");
   let size2 = 0;
   try {
@@ -963,16 +1062,17 @@ async function getFile(api, { id: ref, to, stateDir = defaultStateDir(), cwd = p
 }
 
 // scripts/import-sb/lib.mjs
-import { lstatSync, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync } from "node:fs";
-import { basename as basename3, join as join4 } from "node:path";
+import { lstatSync, readFileSync as readFileSync3, readdirSync as readdirSync2, realpathSync, statSync as statSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join5 } from "node:path";
 
 // ../../packages/import/src/path.ts
-var basename2 = (p) => {
+var basename3 = (p) => {
   const s = p.replace(/\/+$/, "");
   return s.slice(s.lastIndexOf("/") + 1);
 };
 var extname2 = (p) => {
-  const b = basename2(p);
+  const b = basename3(p);
   const i = b.lastIndexOf(".");
   return i <= 0 ? "" : b.slice(i);
 };
@@ -1150,7 +1250,7 @@ function isChangeLog(path, text) {
     else if (!fenced && /^#{1,6}\s+\S/.test(l)) headings.push(l);
   }
   const dated2 = headings.filter((h) => DATED_HEADING.test(h)).length;
-  const named = /change ?log|release notes|^history$/i.test(basename2(path).replace(/\.md$/i, ""));
+  const named = /change ?log|release notes|^history$/i.test(basename3(path).replace(/\.md$/i, ""));
   if (named && dated2 >= 3) return true;
   return headings.length >= 5 && dated2 / headings.length >= 0.6;
 }
@@ -1160,7 +1260,7 @@ function isHandoff(path, fm, text) {
   return named && AGENTISH.test(text);
 }
 var dirOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
-var stem = (path) => basename2(path).replace(/\.md$/i, "");
+var stem = (path) => basename3(path).replace(/\.md$/i, "");
 function noteRole(path, text, fm) {
   const top = !path.includes("/");
   const dirs = dirOf(path).split("/").filter(Boolean);
@@ -1304,6 +1404,131 @@ var LOOKS = {
   ignored: () => "a folder you hide from Obsidian search (ignore filter)"
 };
 
+// ../../packages/import/src/outside.ts
+var OUTSIDE_ANSWERS = ["leave", "bring"];
+var AUDIO = /* @__PURE__ */ new Set([".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".opus"]);
+var VIDEO = /* @__PURE__ */ new Set([".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi"]);
+var kindOf = (p) => AUDIO.has(extname2(p).toLowerCase()) ? "audio" : VIDEO.has(extname2(p).toLowerCase()) ? "video" : "other";
+function normal(abs) {
+  const out = [];
+  for (const seg of abs.split("/")) {
+    if (seg === "..") {
+      if (!out.length) return null;
+      out.pop();
+    } else if (seg && seg !== ".") out.push(seg);
+  }
+  return `/${out.join("/")}`;
+}
+var within = (path, dir) => path === dir || path.startsWith(`${dir.replace(/\/+$/, "")}/`);
+function absoluteTarget(target2, notePath, root, home) {
+  const t = target2.replace(/^\[\[|\]\]$/g, "").split("|")[0].trim();
+  if (!t || t.length > 300 || /^[a-z][a-z0-9+.-]*:/i.test(t) || t.includes("://") || /\.md$/i.test(t) || !/\.[a-z0-9]{1,8}$/i.test(t)) return null;
+  if (t.startsWith("~/")) return normal(`${home}/${t.slice(2)}`);
+  if (t.startsWith("/")) return normal(t);
+  const dir = notePath.includes("/") ? notePath.slice(0, notePath.lastIndexOf("/")) : "";
+  return normal(`${root}/${dir ? `${dir}/` : ""}${t}`);
+}
+var never = (abs) => abs.split("/").some((s) => s.startsWith(".")) || CODE_EXT.has(extname2(abs).toLowerCase()) || /\.md$/i.test(abs);
+var tilde = (abs, home) => within(abs, home) ? `~${abs.slice(home.replace(/\/+$/, "").length)}` : abs;
+function findOutside(notes, { root, home, look, answer = "leave", names = [] }) {
+  const named = /* @__PURE__ */ new Map();
+  const recordings = /* @__PURE__ */ new Map();
+  const groupOf = new Map(notes.map((n) => [n.path, n.group]));
+  for (const n of [...notes].sort((a, b) => a.path < b.path ? -1 : 1)) {
+    const targets = [
+      ...Object.values(n.frontmatter).flat().map((v) => String(v).replace(/^\[\[|\]\]$/g, "").split("|")[0].trim()).filter((t) => /\.[a-z][a-z0-9]{1,4}$/i.test(t)),
+      ...n.links.filter((l) => l.kind === "markdown").map((l) => l.target)
+    ];
+    for (const t of targets) {
+      const abs = absoluteTarget(t, n.path, root, home);
+      if (!abs || within(abs, root) || never(abs)) continue;
+      named.set(abs, (named.get(abs) ?? /* @__PURE__ */ new Set()).add(n.path));
+      if (kindOf(abs) !== "other") recordings.set(n.path, (recordings.get(n.path) ?? /* @__PURE__ */ new Set()).add(abs));
+    }
+  }
+  const several = new Set([...recordings].filter(([, r]) => r.size > 1).map(([n]) => n));
+  const files = /* @__PURE__ */ new Map();
+  const missing = [];
+  const notBrought = [];
+  const linking = /* @__PURE__ */ new Set();
+  for (const [abs, by] of [...named].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
+    const at = look(abs);
+    const notesOf = [...by];
+    if (!at) {
+      missing.push({ path: tilde(abs, home), notes: notesOf });
+      notesOf.forEach((p) => linking.add(p));
+      continue;
+    }
+    if (!at.file || within(at.real, root) || never(at.real)) continue;
+    notesOf.forEach((p) => linking.add(p));
+    if (!within(at.real, home)) {
+      notBrought.push({ path: at.real, reason: "outsideHome", notes: notesOf });
+      continue;
+    }
+    if (at.size > LIMITS.fileBytes) {
+      notBrought.push({ path: tilde(at.real, home), reason: "overFileLimit", notes: notesOf });
+      continue;
+    }
+    const chunked = notesOf.filter((p) => several.has(p));
+    if (kindOf(at.real) !== "other" && chunked.length) {
+      notBrought.push({ path: tilde(at.real, home), reason: "severalRecordings", notes: chunked });
+      continue;
+    }
+    const path = tilde(at.real, home);
+    const had = files.get(at.real);
+    if (had) had.notes = [.../* @__PURE__ */ new Set([...had.notes, ...notesOf])].sort();
+    else files.set(at.real, { path, real: at.real, size: at.size, group: groupOf.get(notesOf[0]) ?? "notes", notes: notesOf, kind: kindOf(path) });
+  }
+  const count3 = /* @__PURE__ */ new Map();
+  for (const n of names) count3.set(n.toLowerCase(), (count3.get(n.toLowerCase()) ?? 0) + 1);
+  for (const f of files.values()) count3.set(basename3(f.path).toLowerCase(), (count3.get(basename3(f.path).toLowerCase()) ?? 0) + 1);
+  for (const [real, f] of files) {
+    if (count3.get(basename3(f.path).toLowerCase()) < 2) continue;
+    notBrought.push({ path: f.path, reason: "sameName", notes: f.notes });
+    files.delete(real);
+  }
+  notBrought.sort((a, b) => a.path < b.path ? -1 : 1);
+  const items = [...files.values()].sort((a, b) => a.path < b.path ? -1 : 1);
+  const folders = /* @__PURE__ */ new Map();
+  for (const f of items) {
+    const folder = f.path.slice(0, f.path.length - basename3(f.path).length - 1);
+    const x = folders.get(folder) ?? { folder, files: 0, bytes: 0 };
+    x.files++;
+    x.bytes += f.size;
+    folders.set(folder, x);
+  }
+  const kinds = { audio: 0, video: 0, other: 0 };
+  for (const f of items) kinds[f.kind]++;
+  return {
+    answer,
+    notes: linking.size,
+    files: items.length,
+    bytes: items.reduce((a, f) => a + f.size, 0),
+    kinds,
+    folders: [...folders.values()],
+    missing,
+    notBrought,
+    several: [...several].sort().map((note) => ({ note, files: [...recordings.get(note)].sort().map((a) => tilde(a, home)) })),
+    items
+  };
+}
+function outsideLines(o, mb4) {
+  if (!o || o.notes === 0) return [];
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const out = [
+    `Outside this folder: ${n(o.notes, "note links", "notes link")} to ${n(o.files, "file", "files")} (${mb4(o.bytes)}) elsewhere on this computer${o.missing.length ? `, and to ${o.missing.length} that ${o.missing.length === 1 ? "is" : "are"} missing` : ""}. Now: ${o.answer}${o.answer === "leave" ? " (--outside bring brings them)" : ""}.`
+  ];
+  for (const f of o.folders.slice(0, 10)) out.push(`  ${f.folder}: ${n(f.files, "file", "files")} (${mb4(f.bytes)})`);
+  if (o.folders.length > 10) out.push(`  … and ${o.folders.length - 10} more folders`);
+  for (const m of o.missing.slice(0, 10)) out.push(`  missing: ${m.path} (named in ${m.notes[0]}${m.notes.length > 1 ? ` and ${m.notes.length - 1} more` : ""})`);
+  if (o.missing.length > 10) out.push(`  … and ${o.missing.length - 10} more missing`);
+  for (const { note, files: paths } of o.several.slice(0, 20))
+    out.push(`  not brought: ${note} points to ${paths.length} recordings (${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}); a note keeps one, so point it to the joined file and run again`);
+  const why = { outsideHome: "outside your home folder", overFileLimit: "over the 2 GiB file limit", sameName: "another file has the same name", severalRecordings: "" };
+  for (const x of o.notBrought.filter((y) => y.reason !== "severalRecordings").slice(0, 20)) out.push(`  not brought: ${x.path} (${why[x.reason]})`);
+  return out;
+}
+
 // ../../packages/import/src/classify.ts
 var OWN_DATE_KEYS = ["updated", "modified", "date", "created", "date_modified", "date-modified", "modified_at", "updated_at", "last_modified", "created_at"];
 var SOURCE_DATE_KEYS = ["date", "published", "pubdate", "published_date", "meeting_date", "meeting", "statement_date", "period_end"];
@@ -1332,7 +1557,7 @@ function parseDate(value, now) {
   return null;
 }
 function dateFromName(path, now) {
-  const name = basename2(path).replace(/\.md$/i, "");
+  const name = basename3(path).replace(/\.md$/i, "");
   let m = /(?<!\d)(\d{4})[-._](\d{2})[-._](\d{2})(?!\d)/.exec(name);
   if (m) return toDay(+m[1], +m[2], +m[3], now);
   m = /(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)/.exec(name);
@@ -1375,19 +1600,29 @@ var decode = (s) => {
     return s;
   }
 };
-function linkTargets(text) {
+function linkTargets(text, base = null) {
   const out = [];
   for (const m of text.matchAll(WIKI)) out.push({ embed: !!m[1], target: m[2].trim() });
   for (const m of text.matchAll(MDLINK)) {
     const t = decode(m[2]);
-    if (/^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith("#") || t.startsWith("/")) continue;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith("#")) continue;
+    if (t.startsWith("/") || t.startsWith("~/")) {
+      const rel = base ? fromRoot(t.replace(/#.*$/, ""), base) : null;
+      if (rel) out.push({ embed: !!m[1], target: rel, fromRoot: true });
+      continue;
+    }
     out.push({ embed: !!m[1], target: t.replace(/#.*$/, "") });
   }
   return out.filter((l) => l.target);
 }
+function fromRoot(t, { root, home }) {
+  if (!root) return null;
+  const abs = t.startsWith("~/") ? home ? `${home.replace(/\/+$/, "")}/${t.slice(2)}` : null : t;
+  return abs && within(abs, root) ? join4("", abs.slice(root.replace(/\/+$/, "").length + 1)) || null : null;
+}
 var lower2 = (s) => s.normalize("NFC").toLowerCase();
 var dirOf2 = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
-function join3(dir, rel) {
+function join4(dir, rel) {
   const out = dir ? dir.split("/") : [];
   for (const seg of rel.split("/")) {
     if (seg === "..") {
@@ -1402,14 +1637,14 @@ var unitOf = (path, depth) => {
   return segs.length ? segs.join("/") : "(top level)";
 };
 var KIND_ORDER = ["pair", "transcript", "embed", "attachment", "mention"];
-function classifyFiles(notes, files, { attachments = "" } = {}) {
+function classifyFiles(notes, files, { attachments = "", root = null, home = null } = {}) {
   const notePaths = new Set(notes.map((n) => lower2(n.path)));
   const noteName2 = new Map(notes.map((n) => [lower2(n.path), n]));
-  const noteNames = new Set(notes.map((n) => lower2(basename2(n.path).replace(/\.md$/i, ""))));
+  const noteNames = new Set(notes.map((n) => lower2(basename3(n.path).replace(/\.md$/i, ""))));
   const byPath = new Map(files.map((f) => [lower2(f.path), f]));
   const byName = /* @__PURE__ */ new Map();
   for (const f of files) {
-    const k = lower2(basename2(f.path));
+    const k = lower2(basename3(f.path));
     byName.set(k, [...byName.get(k) ?? [], f]);
   }
   const links = /* @__PURE__ */ new Map();
@@ -1424,12 +1659,12 @@ function classifyFiles(notes, files, { attachments = "" } = {}) {
   for (const n of notes) {
     n.linksOut = 0;
     n.linksMissing = 0;
-    for (const l of linkTargets(n.text)) {
+    for (const l of linkTargets(n.text, { root, home })) {
       const ext = extname2(l.target).toLowerCase();
       linksOut++;
       n.linksOut++;
       if (ext === "" || ext === ".md") {
-        const name = lower2(basename2(l.target).replace(/\.md$/i, ""));
+        const name = lower2(basename3(l.target).replace(/\.md$/i, ""));
         if (noteNames.has(name)) linksResolved++;
         else {
           missing.notes++;
@@ -1437,8 +1672,8 @@ function classifyFiles(notes, files, { attachments = "" } = {}) {
         }
         continue;
       }
-      const rel = join3(dirOf2(n.path), l.target);
-      const hit = (rel && byPath.get(lower2(rel))) ?? byPath.get(lower2(join3("", l.target) ?? "")) ?? byName.get(lower2(basename2(l.target)))?.[0];
+      const rel = l.fromRoot ? l.target : join4(dirOf2(n.path), l.target);
+      const hit = (rel && byPath.get(lower2(rel))) ?? byPath.get(lower2(join4("", l.target) ?? "")) ?? byName.get(lower2(basename3(l.target)))?.[0];
       if (hit) {
         addLink(hit, l.embed ? "embed" : "attachment", n.path);
         linksResolved++;
@@ -1450,15 +1685,21 @@ function classifyFiles(notes, files, { attachments = "" } = {}) {
     for (const v of Object.values(n.fm ?? {}).flat()) {
       const t = String(v).replace(/^\[\[|\]\]$/g, "").split("|")[0].trim();
       if (!extname2(t) || /\.md$/i.test(t) || t.length > 300) continue;
-      const rel = join3(dirOf2(n.path), t);
-      const hit = (rel && byPath.get(lower2(rel))) ?? byPath.get(lower2(join3("", t) ?? "")) ?? (byName.get(lower2(basename2(t))) ?? []).find((_, __, all2) => all2.length === 1);
+      if (t.startsWith("/") || t.startsWith("~/")) {
+        const own = fromRoot(t, { root, home });
+        const hit2 = own ? byPath.get(lower2(own)) : null;
+        if (hit2) addLink(hit2, isMedia(hit2.path) ? "transcript" : "attachment", n.path);
+        continue;
+      }
+      const rel = join4(dirOf2(n.path), t);
+      const hit = (rel && byPath.get(lower2(rel))) ?? byPath.get(lower2(join4("", t) ?? "")) ?? (byName.get(lower2(basename3(t))) ?? []).find((_, __, all2) => all2.length === 1);
       if (hit) addLink(hit, isMedia(hit.path) ? "transcript" : "attachment", n.path);
     }
   }
   const all = notes.map((n) => n.text.toLowerCase()).join("\n");
   for (const f of files) {
     const ext = extname2(f.path).toLowerCase();
-    const name = basename2(f.path);
+    const name = basename3(f.path);
     const stem2 = f.path.slice(0, f.path.length - ext.length);
     const besides = [`${f.path}.md`, ext ? `${stem2}.md` : null].filter((p) => p && notePaths.has(lower2(p)));
     for (const p of besides.slice(0, 1)) addLink(f, isMedia(f.path) ? "transcript" : "pair", noteName2.get(lower2(p)).path);
@@ -2942,7 +3183,7 @@ var count = (obj, key) => obj[key] = (obj[key] ?? 0) + 1;
 var under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`);
 var norm = (list2) => list2.map((e) => e.normalize("NFC").replace(/^\.?\/+|\/+$/g, ""));
 var ROLE_REASON = { code: "code", template: "templates", index: "indexes", log: "logs", handoff: "handoffs", ignored: "ignored", about: "about" };
-function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null } = {}, find) {
+function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null, outside: outsideAnswer = "leave", home = null } = {}, find, look = null) {
   const { root, entries, dirFiles, hidden, skipped, seen, settings, hasObsidian } = walk;
   const dark = norm(untrusted);
   const light = norm(trusted);
@@ -3042,7 +3283,7 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
   }
   const candidates = [];
   for (const e of entries) if (!e.md && !e.agent && choiceFor(e) === null) candidates.push({ path: e.path, size: e.size });
-  const links = classifyFiles(notes, candidates, { attachments: settings.attachments });
+  const links = classifyFiles(notes, candidates, { attachments: settings.attachments, root, home });
   const noteGroup = new Map(notes.map((n) => [n.path, n.group]));
   const sets = dataSets(candidates.filter((f) => f.class !== "code"), (d) => notes.filter((n) => n.path.startsWith(`${d}/`)).length);
   const setOf = /* @__PURE__ */ new Map();
@@ -3093,11 +3334,19 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
     else store(e, "files", f.class === "attachmentsFolder" && isImage(e.path) ? "folder" : "file", { class: f.class, ...link ? { link } : {} });
   }
   const storedFiles = planFiles.filter((f) => f.kind === "file" && f.outcome === "store");
-  const storedBytes = storedFiles.reduce((a, f) => a + f.size, 0);
+  const entryOf = new Map(entries.map((e) => [e.path, e]));
+  const outside = look && home ? findOutside(
+    notes.map((n) => ({ path: n.path, group: n.group, frontmatter: n.fm ?? {}, links: entryOf.get(n.path)?.split?.links ?? [] })),
+    { root, home, look, answer: outsideAnswer, names: storedFiles.map((f) => f.path.slice(f.path.lastIndexOf("/") + 1).toLowerCase()) }
+  ) : null;
+  const brought = outside?.answer === "bring" ? outside.items : [];
+  const storedCount = storedFiles.length + brought.length;
+  const folderBytes = storedFiles.reduce((a, f) => a + f.size, 0);
+  const storedBytes = folderBytes + brought.reduce((a, f) => a + f.size, 0);
   const problems = [];
-  if (storedFiles.length > LIMITS.importFiles) problems.push(`${storedFiles.length} files to store is over the limit of ${LIMITS.importFiles} files per import`);
+  if (storedCount > LIMITS.importFiles) problems.push(`${storedCount} files to store is over the limit of ${LIMITS.importFiles} files per import`);
   if (storedBytes > LIMITS.importBytes) problems.push(`${storedBytes} bytes to store is over the limit of ${LIMITS.importBytes} bytes (10 GiB) per import`);
-  const limits = { perFileBytes: LIMITS.fileBytes, importBytes: LIMITS.importBytes, importFiles: LIMITS.importFiles, storedFiles: storedFiles.length, storedBytes, overFileLimit: bringLater.length, bringLater, ok: problems.length === 0, problems };
+  const limits = { perFileBytes: LIMITS.fileBytes, importBytes: LIMITS.importBytes, importFiles: LIMITS.importFiles, storedFiles: storedCount, storedBytes, overFileLimit: bringLater.length, bringLater, ok: problems.length === 0, problems };
   const evidence = { ...buildEvidence(notes, candidates, { depth }), synthetic, links };
   const secrets = {};
   let redactedNotes = 0;
@@ -3139,7 +3388,7 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
     balanced: notes.length + storedFiles.length + skippedTotal === seen
   };
   const plan = {
-    totals: { notes: notes.length, docs: docs.length, sections, filesStored: storedFiles.length, bytesStored: storedBytes, skipped: skippedTotal, split: notes.filter((n) => n.parts).length, untrusted: notes.filter((n) => n.trust).length, untrustedAuto: notes.filter((n) => n.trustBy).length, looksLikeRole: notes.filter((n) => n.looksLike).length },
+    totals: { notes: notes.length, docs: docs.length, sections, filesStored: storedFiles.length, bytesStored: folderBytes, skipped: skippedTotal, split: notes.filter((n) => n.parts).length, untrusted: notes.filter((n) => n.trust).length, untrustedAuto: notes.filter((n) => n.trustBy).length, looksLikeRole: notes.filter((n) => n.looksLike).length },
     groups,
     wizard,
     limits,
@@ -3165,6 +3414,7 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
     wizard,
     limits,
     agentFiles: planFiles.filter((f) => f.reason === "agentFiles").map((f) => f.path),
+    outside,
     obsidian: hasObsidian,
     undated: notes.filter((n) => !n.date).length
   };
@@ -3389,6 +3639,27 @@ var import_questions_default = {
         }
       ],
       learn: "import.not-notes"
+    },
+    {
+      id: "outside-files",
+      question: "Some notes link to files outside this folder. Bring those files in too?",
+      default: "leave",
+      defaultNote: "Nothing outside the folder is read or sent unless you answer bring.",
+      options: [
+        {
+          answer: "bring",
+          label: "Bring them in with their notes",
+          gain: "Each note links to its file, and you can get the file back from Memcastle. A recording comes in as a file, and the note you already have stays its transcript, so nothing is transcribed again.",
+          lose: "They use room in your space. Some files are named and left out: missing ones, two files with the same name, and the recordings of a note that points to more than one (a note keeps one recording, so point it to the joined file and run again)."
+        },
+        {
+          answer: "leave",
+          label: "Leave them where they are",
+          gain: "Nothing outside this folder is read or sent.",
+          lose: "The notes still name the files, but you can't get them back from Memcastle. Running the import again with bring adds them and links them to these notes."
+        }
+      ],
+      learn: "import.files"
     }
   ]
 };
@@ -7534,10 +7805,25 @@ function assertRunId(id) {
   if (typeof id !== "string" || !RUN_RE.test(id)) throw new Error("--undo takes the run id the import printed (26 characters)");
   return id;
 }
-var vaultId = (root) => `folder-${sha(basename3(root).normalize("NFC").toLowerCase())}`;
+function lookOutside(abs) {
+  try {
+    const real = realpathSync(abs);
+    const st = statSync2(real);
+    return { real, size: st.size, file: st.isFile() };
+  } catch {
+    return null;
+  }
+}
+var realHome = () => {
+  try {
+    return realpathSync(homedir2());
+  } catch {
+    return homedir2();
+  }
+};
 var posix = (...parts) => parts.filter(Boolean).join("/");
 var AGENT_FILE = /^(agents|claude|gemini|prompt|skill)\.md$|^copilot-instructions\.md$/i;
-function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null } = {}) {
+function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null, outside = "leave", home = realHome(), look = lookOutside } = {}) {
   let root;
   try {
     root = realpathSync(dir);
@@ -7550,12 +7836,12 @@ function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = 
   const wanted = (path, isDir) => only.length === 0 || only.some((i) => under(path, i) || isDir && i.startsWith(`${path}/`));
   const hasObsidian = (() => {
     try {
-      return lstatSync(join4(root, ".obsidian")).isDirectory();
+      return lstatSync(join5(root, ".obsidian")).isDirectory();
     } catch {
       return false;
     }
   })();
-  const settings = hasObsidian ? readSettings((rel) => readFileSync2(join4(root, rel), "utf8")) : { ignore: [], templates: [], attachments: "" };
+  const settings = hasObsidian ? readSettings((rel) => readFileSync3(join5(root, rel), "utf8")) : { ignore: [], templates: [], attachments: "" };
   const entries = [];
   const dirFiles = /* @__PURE__ */ new Map();
   const hidden = [];
@@ -7563,7 +7849,7 @@ function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = 
   let seen = 0;
   const countBelow = (rel) => {
     let n = 0;
-    for (const e of readdirSync2(join4(root, rel), { withFileTypes: true })) {
+    for (const e of readdirSync2(join5(root, rel), { withFileTypes: true })) {
       if (e.name.startsWith(".") || e.name === "node_modules") continue;
       if (e.isDirectory() && !e.isSymbolicLink()) n += countBelow(posix(rel, e.name));
       else n++;
@@ -7571,7 +7857,7 @@ function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = 
     return n;
   };
   const walk = (rel) => {
-    const list2 = readdirSync2(join4(root, rel), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1);
+    const list2 = readdirSync2(join5(root, rel), { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1);
     for (const e of list2) {
       const onDisk = posix(rel, e.name);
       const path = onDisk.normalize("NFC");
@@ -7591,7 +7877,7 @@ function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = 
       else if (!e.isFile()) continue;
       else {
         seen++;
-        const st = lstatSync(join4(root, onDisk));
+        const st = lstatSync(join5(root, onDisk));
         const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
         dirFiles.set(parent, [...dirFiles.get(parent) ?? [], e.name]);
         entries.push({ path, onDisk, dir: parent, size: st.size, mtimeMs: st.mtimeMs, md: /\.md$/i.test(e.name), agent: AGENT_FILE.test(e.name), ignored: ignoredBy(path, settings.ignore) });
@@ -7599,8 +7885,8 @@ function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = 
     }
   };
   walk("");
-  for (const e of entries) if (e.md && !e.agent) e.raw = readFileSync2(join4(root, e.onDisk), "utf8");
-  return planFolder({ root, entries, dirFiles, hidden, skipped, seen, settings, hasObsidian }, { untrusted, review, depth, now, choose, trusted, sort, buckets, bucketBy, team }, findings);
+  for (const e of entries) if (e.md && !e.agent) e.raw = readFileSync3(join5(root, e.onDisk), "utf8");
+  return planFolder({ root, entries, dirFiles, hidden, skipped, seen, settings, hasObsidian }, { untrusted, review, depth, now, choose, trusted, sort, buckets, bucketBy, team, outside, home }, findings, look);
 }
 var REPEATABLE = /\/docs$|^\/v1\/files(\/|\?|$)|^\/v1\/imports\/[^/]+(\/(resume|commit|undo|report))?(\?.*)?$/;
 function apiClient(origin, auth, { fetchImpl = fetch, wait = sleep, maxRetries = 5 } = {}) {
@@ -7716,30 +8002,30 @@ async function undoRun(api, runId, group) {
 }
 
 // scripts/import-sb/secret-review.mjs
-import { mkdirSync as mkdirSync2, readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, join as join5 } from "node:path";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname3, join as join6 } from "node:path";
 import { pathToFileURL } from "node:url";
-var defaultReviewFile = (vaultId2) => join5(homedir2(), ".memcastle", "import-review", `${vaultId2.replace(/[^\w.-]/g, "_")}.json`);
+var defaultReviewDir = () => join6(memcastleHome(), "import-review");
+var defaultReviewFile = (vaultId) => join6(defaultReviewDir(), `${vaultId.replace(/[^\w.-]/g, "_")}.json`);
 var obsidianFile = (path) => {
   const bare = path.replace(/\.md$/i, "");
   return /\.[^./]+$/.test(bare) ? path : bare;
 };
 function linkTo({ root, path, obsidian, vaultName }) {
   if (obsidian) return `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(obsidianFile(path))}`;
-  return pathToFileURL(join5(root, path)).href;
+  return pathToFileURL(join6(root, path)).href;
 }
 function loadReview(file) {
   try {
-    const j = JSON.parse(readFileSync3(file, "utf8"));
-    if (j?.version === 1 && j.decisions && typeof j.decisions === "object") return { decisions: { ...j.decisions } };
+    const j = JSON.parse(readFileSync4(file, "utf8"));
+    if (j?.version === 1 && j.decisions && typeof j.decisions === "object") return { decisions: { ...j.decisions }, ...typeof j.root === "string" ? { root: j.root } : {} };
   } catch {
   }
   return { decisions: {} };
 }
 function saveReview(file, review) {
-  mkdirSync2(dirname2(file), { recursive: true });
-  writeFileSync2(file, `${JSON.stringify({ version: 1, decisions: review.decisions }, null, 2)}
+  mkdirSync3(dirname3(file), { recursive: true });
+  writeFileSync3(file, `${JSON.stringify({ version: 1, ...review.root ? { root: review.root } : {}, decisions: review.decisions }, null, 2)}
 `, { mode: 384 });
 }
 
@@ -7796,8 +8082,9 @@ var DOCS_LINKS = {
   "guides.reminders": "/guides/reminders",
   "guides.inbox": "/guides/inbox",
   // The generated reference (docs-site.md §4.5): the index. Its tool and API pages are reached with mcpToolDocsUrl and
-  // apiOpDocsUrl below, not keys: they come and go with the ops. The CLI page gets a key once hub-api generates it.
+  // apiOpDocsUrl below, not keys: they come and go with the ops.
   reference: "/reference",
+  "reference.cli.import": "/reference/cli/memcastle-import",
   // Errors: one page per error code (ERROR_STATUS in errors.ts), `rate_limited` → /errors/rate-limited.
   errors: "/errors",
   "errors.unauthenticated": "/errors/unauthenticated",
@@ -7824,7 +8111,7 @@ function docsUrl(key, opts = {}) {
 }
 
 // scripts/import-sb/run.mjs
-var VALUE_FLAGS = ["--api", "--exclude", "--include", "--untrusted", "--trusted", "--undo", "--vault", "--review", "--keep", "--remove", "--depth", "--choose", "--group", "--get", "--to", "--sort", "--sort-as", "--team", "--buckets", "--bucket-by"];
+var VALUE_FLAGS = ["--api", "--exclude", "--include", "--untrusted", "--trusted", "--undo", "--vault", "--review", "--keep", "--remove", "--depth", "--choose", "--group", "--get", "--to", "--sort", "--sort-as", "--team", "--buckets", "--bucket-by", "--outside"];
 var BOOL_FLAGS = ["--dry-run", "--write", "--preview", "--show-refused", "--json", "--remove-unreviewed"];
 var LISTS = { "--exclude": "exclude", "--include": "include", "--untrusted": "untrusted", "--trusted": "trusted", "--keep": "keep", "--remove": "remove", "--choose": "choose", "--sort": "sort", "--sort-as": "sortAs", "--bucket-by": "bucketBy" };
 function options(argv) {
@@ -7838,7 +8125,7 @@ function options(argv) {
       if (v === void 0 || v.startsWith("--")) throw new Error(`${a} needs a value`);
       if (LISTS[a]) flags[LISTS[a]].push(v);
       else flags[a.slice(2)] = v;
-    } else if (a.startsWith("--")) throw new Error("unknown flag: use --write, --preview, --exclude/--include/--untrusted/--trusted <path>, --keep/--remove <id>, --choose <id>=<skip|files|notes|later>, --sort <id>=<yes|no>, --sort-as <name>=<series-or-list>, --team <space>/<bucket>, --buckets <names>, --bucket-by <folder-or-tag>, --undo <run> [--group <g>], --get <handle> [--to <file>], --show-refused, --json");
+    } else if (a.startsWith("--")) throw new Error("unknown flag: use --write, --preview, --exclude/--include/--untrusted/--trusted <path>, --keep/--remove <id>, --choose <id>=<skip|files|notes|later>, --sort <id>=<yes|no>, --sort-as <name>=<series-or-list>, --team <space>/<bucket>, --buckets <names>, --bucket-by <folder-or-tag>, --outside <bring|leave>, --vault <id>, --undo <run> [--group <g>], --get <handle> [--to <file>], --show-refused, --json");
     else folders.push(a);
   }
   const undo2 = flags.undo !== void 0;
@@ -7853,6 +8140,8 @@ function options(argv) {
   if (flags.to !== void 0 && !get) throw new Error("--to goes with --get <handle>");
   if (get && !/^[\w.:@-]{1,128}$/.test(flags.get)) throw new Error("--get takes the handle of a stored file (the letters after ↗ in a note) or its id");
   if (flags.vault !== void 0 && !/^[\w.-]{8,128}$/.test(flags.vault)) throw new Error("--vault takes the vault id an earlier import printed");
+  if (flags.outside !== void 0 && !OUTSIDE_ANSWERS.includes(flags.outside)) throw new Error("--outside is bring (store the files outside the folder that its notes link to) or leave");
+  if (flags.outside !== void 0 && (undo2 || get)) throw new Error("--outside goes with a folder");
   const choose = {};
   for (const c of flags.choose) {
     const m = /^([\w-]+)=(skip|files|notes|later)$/.exec(c);
@@ -7897,6 +8186,7 @@ function options(argv) {
     bucketBy: flags.bucketBy,
     removeUnreviewed: !!flags["remove-unreviewed"],
     vault: flags.vault,
+    outside: flags.outside ?? "leave",
     reviewFile: flags.review ? resolve2(flags.review) : void 0,
     depth,
     json: !!flags.json,
@@ -7966,12 +8256,14 @@ function folderQuestions(v) {
     ...v.wizard.length ? { notNotes: asked("not-notes") } : {},
     ...extracted ? { extractions: { notes: extracted, ...asked("extractions") } } : {},
     ...v.undated ? { undated: { notes: v.undated, ...asked("undated-notes") } } : {},
-    ...v.hits.length ? { secrets: asked("secrets") } : {}
+    ...v.hits.length ? { secrets: asked("secrets") } : {},
+    ...v.outside?.notes ? { outsideFiles: { notes: v.outside.notes, files: v.outside.files, missing: v.outside.missing.length, answer: v.outside.answer, ...asked("outside-files") } } : {}
   };
 }
 function questionBlocks(v) {
-  const { extractions, undated } = folderQuestions(v);
+  const { extractions, undated, outsideFiles } = folderQuestions(v);
   return [
+    ...outsideFiles ? [...outsideLines(v.outside, mb3), ...askedLines(outsideFiles)] : [],
     ...extractions ? [`Made by a tool from other content: ${extractions.notes} note(s), brought in as sources (to leave a folder out: --exclude <folder>).`, ...askedLines(extractions)] : [],
     ...undated ? [`No date that can be trusted: ${undated.notes} note(s), imported undated (to leave a folder out and add dates first: --exclude <folder>).`, ...askedLines(undated)] : []
   ];
@@ -7986,7 +8278,7 @@ function folderLines(v) {
     `Folder: ${v.root}${v.obsidian ? " (an Obsidian vault)" : ""}`,
     `Notes to import: ${t.notes}${t.notes ? ` (${list(v.folders)})` : ""}${t.split ? `, ${t.split} over the limits and split into parts` : ""}`,
     `Sections: ${v.sections}. Undated (no trustworthy date, imported undated): ${v.undated}. Sent as untrusted: ${v.docs.filter((d) => d.trust).length}${t.untrustedAuto ? ` (${t.untrustedAuto} notes automatically, because they are other people's words or machine extractions; --trusted <path> changes that)` : ""}.`,
-    `Files to store: ${t.filesStored} (${mb3(t.bytesStored)}). Groups: ${Object.entries(v.plan.groups).map(([g, x]) => `${g} ${x.notes} notes${x.files ? ` + ${x.files} files` : ""}`).join(", ") || "none"}.`,
+    `Files to store: ${t.filesStored} (${mb3(t.bytesStored)})${v.outside?.answer === "bring" && v.outside.files ? `, and ${v.outside.files} from outside this folder (${mb3(v.outside.bytes)})` : ""}. Groups: ${Object.entries(v.plan.groups).map(([g, x]) => `${g} ${x.notes} notes${x.files ? ` + ${x.files} files` : ""}`).join(", ") || "none"}.`,
     removed ? `Secrets removed before sending (the rest of the note is kept): ${removed} in ${v.redactedNotes} note(s): ${list(v.secrets)}` : "Secrets removed before sending: none",
     `Left behind: ${left.length ? left.join(", ") : "nothing"}.`,
     ...v.agentFiles.length ? [`  Agent instruction files: ${v.agentFiles.join(", ")}`] : [],
@@ -7999,10 +8291,10 @@ function folderLines(v) {
 }
 var undoCommand = (opt, runId) => `memcastle-import --undo ${runId}${opt.target.origin === PROD_API ? "" : ` --api ${opt.target.origin}`}`;
 var continueCommand = (opt) => `memcastle-import ${opt.folder} --write${opt.target.origin === PROD_API ? "" : ` --api ${opt.target.origin}`} (the same options as before)`;
-function load(opt, id) {
+function load(opt, id, io = {}) {
   const file = opt.reviewFile ?? defaultReviewFile(id);
   const review = loadReview(file);
-  const read = () => loadFolder(opt.folder, { exclude: opt.exclude, include: opt.include, untrusted: opt.untrusted, trusted: opt.trusted, review, depth: opt.depth, choose: opt.choose, sort: opt.sort, team: opt.team, buckets: opt.buckets, bucketBy: opt.bucketBy });
+  const read = () => loadFolder(opt.folder, { exclude: opt.exclude, include: opt.include, untrusted: opt.untrusted, trusted: opt.trusted, review, depth: opt.depth, choose: opt.choose, sort: opt.sort, team: opt.team, buckets: opt.buckets, bucketBy: opt.bucketBy, outside: opt.outside, ...io.home ? { home: io.home } : {} });
   let folder = read();
   const answers = opt.keep.length + opt.remove.length > 0;
   if (answers || opt.removeUnreviewed) {
@@ -8023,13 +8315,14 @@ async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchIm
       real = realpathSync2(opt.folder);
     } catch {
     }
-    vault = { source: "obsidian", id: opt.vault ?? vaultId(real) };
-    folder = load(opt, vault.id).folder;
+    const found = resolveVault(real, { vault: opt.vault, stateDir: io.stateDir ?? defaultStateDir(), reviewDir: opt.reviewFile ? null : defaultReviewDir(), vaultsFile: io.vaultsFile ?? defaultVaultsFile() });
+    vault = { source: "obsidian", id: found.id, how: found.how, ...found.was ? { was: found.was } : {} };
+    folder = load(opt, vault.id, io).folder;
   }
   const review = folder ? reviewReport(folder, vault) : null;
   if (opt.mode === "dry-run") {
     if (opt.json) {
-      out(JSON.stringify({ folder: folder.root, obsidian: folder.obsidian, vault, notes: folder.docs.length, sections: folder.sections, undated: folder.undated, evidence: folder.evidence, accounting: folder.accounting, plan: folder.plan, sortIt: sortIt(folder), wizard: folder.wizard, limits: folder.limits, secrets: review, questions: folderQuestions(folder), agentFiles: folder.agentFiles }, null, 2));
+      out(JSON.stringify({ folder: folder.root, obsidian: folder.obsidian, vault, notes: folder.docs.length, sections: folder.sections, undated: folder.undated, evidence: folder.evidence, accounting: folder.accounting, plan: folder.plan, sortIt: sortIt(folder), wizard: folder.wizard, limits: folder.limits, secrets: review, questions: folderQuestions(folder), agentFiles: folder.agentFiles, outside: folder.outside }, null, 2));
     } else {
       for (const l of folderLines(folder)) out(l);
       for (const l of wizardLines(folder)) out(l);
@@ -8037,7 +8330,7 @@ async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchIm
       for (const l of sortBlockLines(sortIt(folder))) out(l);
       for (const l of evidenceLines(folder.evidence)) out(l);
       for (const l of reviewLines(review)) out(l);
-      out(`Vault id: ${vault.id} (a later run of this vault uses the same id; --vault ${vault.id} keeps it if the folder is renamed)`);
+      out(vaultLine(vault));
       out(`Target: your private Personal space at ${opt.target.origin}`);
       out("\nDry run: nothing was sent. --preview signs in and asks the server which notes it would refuse, still writing nothing.");
       out("Add --write to import; your browser opens to approve it.");
@@ -8134,6 +8427,7 @@ Stopped. Nothing was undone: run the same command to continue${runId ? `, or und
     exit(130);
   };
   signals.once("SIGINT", onSigint);
+  rememberVault(io.vaultsFile ?? defaultVaultsFile(), vault.id, folder.root);
   let result;
   try {
     result = await runImport({
