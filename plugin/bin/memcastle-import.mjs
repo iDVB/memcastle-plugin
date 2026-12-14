@@ -2821,8 +2821,24 @@ var IDENTIFIERS = /* @__PURE__ */ new Set([
   "passport_number",
   "licence_number",
   "health_card_number",
-  "sin"
+  "sin",
+  "permit_number",
+  "rin"
 ]);
+var UNIQUE = new Set([...IDENTIFIERS].filter((a) => a !== "model_number"));
+var LOCAL = {
+  permit_number: { id: "permit_number", cardinality: "one", valueType: "text", label: "permit number" },
+  rin: { id: "rin", cardinality: "one", valueType: "text", label: "RIN" }
+};
+var KEYWORD_LABEL = [
+  [/^(?:policy|policy no|policy id)$/, "policy_number"],
+  [/^(?:member|membership|member no|membership no)$/, "member_number"],
+  [/^(?:account|acct|account no|account id)$/, "account_number"],
+  [/^(?:permit|permit number|permit no|vehicle permit|vehicle permit number)$/, "permit_number"],
+  [/^(?:rin|rin number|rin no|registrant identification number)$/, "rin"],
+  [/^(?:licen[cs]e|driver'?s licen[cs]e|drivers licen[cs]e)$/, "licence_number"],
+  [/^(?:plate no|plate number|plate #)$/, "plate"]
+];
 var THING_PROPERTIES = /* @__PURE__ */ new Set(["make", "model", "color", "insurance", "model_year", "odometer"]);
 var PERSON_PROPERTIES = /* @__PURE__ */ new Set(["eye_color", "hair_color", "height", "blood_type", "shoe_size", "clothing_size", "birthday"]);
 var FAMILIES = [
@@ -2830,9 +2846,9 @@ var FAMILIES = [
   { catalog: "Devices", attributes: ["serial_number", "model_number"] },
   {
     catalog: "IDs",
-    attributes: ["passport_number", "licence_number", "health_card_number", "sin"],
+    attributes: ["passport_number", "licence_number", "health_card_number", "sin", "permit_number", "rin"],
     private: true,
-    noun: { passport_number: "passport", licence_number: "licence", health_card_number: "health card", sin: "SIN" }
+    noun: { passport_number: "passport", licence_number: "licence", health_card_number: "health card", sin: "SIN", permit_number: "permit", rin: "RIN" }
   },
   {
     catalog: "Accounts",
@@ -2849,7 +2865,7 @@ var GENERIC_TITLE = /^(cars?|vehicles?|devices?|insurance|policies|accounts?|ids
 var MISSING2 = /^(?:|-|–|—|n\/?a|\?+|tbd|tba|unknown|none|x+|\*+|•+)$/i;
 var ME = /^(?:my|me|i|mine)$/i;
 var LEADING = /^(?:the|my|our|your|his|her|their)\s+/i;
-var NO_OWNER = /^(?:it|its|this|that|these|those|a|an|the|new|old|same|current|vehicle|car|truck|device|card|account|policy)$/i;
+var NO_OWNER = /^(?:it|its|this|that|these|those|a|an|the|my|our|your|his|her|their|new|old|same|current|vehicle|car|truck|device|card|account|policy|x)$/i;
 var VIN_CHARS = /^[A-HJ-NPR-Z0-9]{17}$/;
 var VIN_VALUE = {
   A: 1,
@@ -2921,6 +2937,35 @@ function valueFor(attr, raw) {
   if (attr.valueType !== "text") return null;
   return v.replace(/[.;,]$/, "");
 }
+var MASKED_RUN = /[xX*•#]{3,}/;
+var NOT_ID = /^(?:\d{4}-\d{1,2}(?:-\d{1,2})?|\d{1,2}-\d{1,2}-\d{2,4}|\d{4}-\d{2,4}|\d+(?:st|nd|rd|th)|\d+(?:gb|tb|mb|kb|km|kms|kg|lb|lbs|mah|mm|cm|hz|ghz|mhz|w|kw|kwh|v|ml|l))$/i;
+var ENDS = /^(?:$|[\s,;!?()[\]{}*_`'"”’]|[.:](?:\s|$))/;
+var ID_TOKEN = /^#?([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/;
+var ID_GROUP = /^ ([A-Z0-9]*\d[A-Z0-9]*)(?![A-Za-z0-9])/;
+function leadingId(raw) {
+  let s = raw.replace(/\s+/g, " ").trim().replace(/^[`*_"'“‘]+/, "");
+  const m = ID_TOKEN.exec(s);
+  if (!m) return null;
+  let id = m[1];
+  s = s.slice(m[0].length);
+  for (let g = ID_GROUP.exec(s); g && id.length < 40; g = ID_GROUP.exec(s)) {
+    id += ` ${g[1]}`;
+    s = s.slice(g[0].length);
+  }
+  return ENDS.test(s) ? { id, rest: s.replace(/^[`*_"'”’]+/, "").trim() } : null;
+}
+function idShaped(id, min, capitals) {
+  const bare = id.replace(/[\s-]/g, "");
+  if (bare.length < min || MASKED_RUN.test(id) || NOT_ID.test(id)) return false;
+  return /\d/.test(id) || capitals && /^[A-Z]{5,}$/.test(bare);
+}
+function idValue(attr, raw) {
+  if (MISSING2.test(raw.trim())) return null;
+  const m = leadingId(raw);
+  if (!m || !idShaped(m.id, 4, true)) return null;
+  const value = valueFor(attr, m.id);
+  return value === null ? null : { value: String(value), raw: m.id, rest: m.rest };
+}
 var MASKED = new Set(FAMILIES.filter((f) => f.private).flatMap((f) => f.attributes));
 var shownValue = (attribute, v) => MASKED.has(attribute) ? `••••${String(v).slice(-4)}` : String(v);
 var short3 = (s) => sha256(s).slice(0, 8);
@@ -2930,24 +2975,110 @@ function cleanOwner(raw) {
   const o = raw.replace(/[*_`[\]]/g, "").replace(/[’']s$/i, "").replace(/[\s:,–—-]+$/, "").replace(LEADING, "").trim();
   return NO_OWNER.test(o) ? "" : o;
 }
+var normLabel = (s) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}' -]+/gu, " ").replace(/\s+/g, " ").trim();
+var attrById = (id, vocab) => vocab.byLabel(id, "thing") ?? LOCAL[id];
+var keywordAttr = (label2, vocab) => {
+  const l = normLabel(label2);
+  const hit = KEYWORD_LABEL.find(([re]) => re.test(l));
+  return hit ? attrById(hit[1], vocab) : void 0;
+};
 function splitLabel(label2, vocab) {
   const tokens = label2.replace(/[*_`]/g, "").trim().split(/\s+/).filter(Boolean);
   for (let j = 0; j < tokens.length && j < 6; j++) {
-    const attr = vocab.byLabel(tokens.slice(j).join(" "), "thing");
-    if (attr) {
+    const tail = tokens.slice(j).join(" ");
+    const own = vocab.byLabel(tail, "thing");
+    const word = keywordAttr(tail, vocab);
+    const attrs = own && IDENTIFIERS.has(own.id) ? [own] : [word, own].filter((a) => !!a);
+    if (attrs.length) {
       const before = tokens.slice(0, j).join(" ");
-      return { attr, owner: before ? before : null };
+      return { attrs, owner: before ? before : null };
     }
   }
   return null;
 }
+var LIST_MARK = /^(?:[-*+]|\d+[.)])\s+/;
+var CHECKBOX = /^\[[ xX/-]\]\s+/;
 function pairOf(text) {
-  if (text.length > 120) return null;
-  const t = text.trim().replace(/^>\s*/, "").replace(/^(\*\*|__)(.+?)\1/, "$2 ");
-  const m = /^([^:|]{1,60}?)\s*::?\s+(\S.*)$/.exec(t);
-  if (!m || /https?$/i.test(m[1].trim())) return null;
-  return { label: m[1].trim(), value: m[2].trim() };
+  const t = text.trim().replace(/^>\s*/, "").replace(LIST_MARK, "").replace(CHECKBOX, "");
+  const m = /^(\*\*|__)?([^:|]{1,64}?)::?(?=\s|\*\*|__)/.exec(t);
+  if (!m) return null;
+  const open2 = m[1] ?? "";
+  let label2 = m[2];
+  const rest = t.slice(m[0].length);
+  let value = rest;
+  let after = "";
+  if (open2 && label2.includes(open2)) label2 = label2.replace(open2, "");
+  else if (open2 && rest.startsWith(open2)) value = rest.slice(open2.length);
+  else if (open2) {
+    const end = rest.indexOf(open2);
+    if (end >= 0) [value, after] = [rest.slice(0, end), rest.slice(end + open2.length)];
+  }
+  value = value.trim();
+  const bold = /^(\*\*|__)(.+?)\1/.exec(value);
+  if (bold) [value, after] = [bold[2].trim(), value.slice(bold[0].length)];
+  label2 = label2.replace(/[*_`]/g, "").trim();
+  if (!label2 || !value || /https?$/i.test(label2)) return null;
+  return { label: label2, value, after: after.trim(), long: text.length > 120 };
 }
+var KEYWORD_RE = /(?<![\w/-])(licen[cs]e plate|plate|serial(?: number| no\.?)?|s\/n|sn|policy|membership|member|account|acct|permit|rin|(?:driver'?s )?licen[cs]e)(?![\w/-])/gi;
+var KEYWORD_ID = [
+  [/plate$/i, "plate"],
+  [/^(?:serial|s\/n|sn)/i, "serial_number"],
+  [/^policy/i, "policy_number"],
+  [/^member/i, "member_number"],
+  [/^(?:account|acct)/i, "account_number"],
+  [/^permit/i, "permit_number"],
+  [/^rin$/i, "rin"],
+  [/licen[cs]e$/i, "licence_number"]
+];
+var CONNECT = /^[*_`]*(?:\s*(?:number|num|no\.?|nr|id|#)(?![\w]))?[*_`]*\s*(?:(?:is|was)(?=\s)|[=:#\-–—])?[\s*_`"'“”‘’#]*/i;
+var PROSE_TOKEN = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)(?=$|[\s,;!?()[\]{}*_`'"”’]|[.:](?:\s|$))/;
+var NAME_WORD = String.raw`(?=[\w-]*[A-Za-z])[A-Z0-9][\w-]*`;
+var OWNER_NAME = String.raw`${NAME_WORD}(?:\s+${NAME_WORD}){0,2}`;
+var NAME_BEFORE = new RegExp(String.raw`(?<![\w’'-])(${OWNER_NAME})([’']s)?\s+$`);
+var FOR_OWNER = new RegExp(String.raw`^\s+(?:for|of|on)\s+(?:the\s+|my\s+|our\s+)?(${OWNER_NAME})(?:[’']s)?\s*(?:(?:is|was)\s+)?[:=\-–—]?\s*`);
+function ownerBefore(before) {
+  const m = NAME_BEFORE.exec(before);
+  if (!m) return null;
+  const lead = before.slice(0, m.index).replace(/^\s*(?:[-*+]\s+)?(?:\[[ xX/-]\]\s*)?/, "").replace(/[\s*_`"'“‘(]+$/, "");
+  const name = m[1];
+  const starts = lead === "" || /[.!?:;]$/.test(lead);
+  if (starts && !m[2] && !/\s/.test(name) && !/\d/.test(name) && !/^[A-Z]{2,}$/.test(name)) return null;
+  return cleanOwner(name) || null;
+}
+function keywordHits(text) {
+  const out = [];
+  for (const k of text.matchAll(KEYWORD_RE)) {
+    const word = k[1];
+    if (/^(?:sn|rin)$/i.test(word) && word !== word.toUpperCase()) continue;
+    const id = KEYWORD_ID.find(([re]) => re.test(word))?.[1];
+    if (!id) continue;
+    let at = text.slice(k.index + k[0].length);
+    let owner = null;
+    const forOwner = FOR_OWNER.exec(at);
+    if (forOwner && forOwner[0].length <= 40) {
+      owner = cleanOwner(forOwner[1]) || null;
+      at = at.slice(forOwner[0].length);
+    } else {
+      const c = CONNECT.exec(at);
+      if (c[0].length > 14) continue;
+      at = at.slice(c[0].length);
+    }
+    const t = PROSE_TOKEN.exec(at);
+    if (!t || !idShaped(t[1], 6, false)) continue;
+    out.push({ id, token: t[1], owner: owner ?? ownerBefore(text.slice(0, k.index)) });
+  }
+  return out;
+}
+var tellsIn = (s) => {
+  const m = /\(([^()]{1,60})\)/.exec(s);
+  return m ? [{ col: "", text: m[1] }] : [];
+};
+var TELL_COL = /^(?:notes?|location|where|place|room|status|condition|state|use|used for|purpose|comments?|remarks?|kept|stored|in)$/i;
+var tellText = (s) => {
+  const t = s.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1").replace(/[*_`]/g, "").replace(/^\(|\)$/g, "").replace(/[.;,:]+$/, "").replace(/\s+/g, " ").trim();
+  return t.length <= 40 && !LINKISH.test(t) && !MISSING2.test(t) ? t : "";
+};
 var VIN_IN_TEXT = /(?<![A-Za-z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])/g;
 var NAME = String.raw`[A-Z0-9][\w-]*(?:\s+[A-Z0-9][\w-]*){0,2}`;
 var VIN_WORD = String.raw`(?:VIN|Vin|vin)(?:\s+[Nn]umber)?`;
@@ -2966,6 +3097,11 @@ function frontmatterLines(text) {
 }
 var titleOf = (path, h1) => (h1 || path.slice(path.lastIndexOf("/") + 1).replace(/\.(md|markdown)$/i, "")).trim();
 var thingTitle = (title) => title.length > 0 && title.split(/\s+/).length <= 6 && !/^\d{4}-\d{2}(-\d{2})?/.test(title) && !GENERIC_TITLE.test(title);
+var rowOwner = (cell) => {
+  const o = cleanOwner(cell);
+  return o && !LINKISH.test(o) && new RegExp("\\p{L}", "u").test(o) && !/^\d{4}-\d{2}/.test(o) ? o : null;
+};
+var nameCell = (cell) => cell.length <= 60 && !keywordHits(cell).length ? rowOwner(cell) : null;
 function candidatesOf(n, vocab, now, taken) {
   const hit = new Set(n.hitLines);
   const { blocks, title: h1, headings } = blocksOf(n.text, now);
@@ -2980,25 +3116,51 @@ function candidatesOf(n, vocab, now, taken) {
   };
   const push = (c) => {
     if (hit.has(c.line) || taken.has(c.line)) return;
+    const twin = c.attr ? out.findIndex((o) => o.line === c.line && o.attr?.id === c.attr.id && o.value === c.value) : -1;
+    if (twin >= 0) {
+      if (out[twin].owner === null && c.owner !== null) out[twin] = { ...out[twin], owner: c.owner, ownRow: c.ownRow ?? false };
+      return;
+    }
     out.push({ ...c, path: n.path, title, text: (textLines[c.line - 1] ?? "").trim(), ...context(c.line) });
   };
-  const pair = (line, label2, raw, declaredTable) => {
+  const pair = (line, label2, raw, how) => {
     const split = splitLabel(label2, vocab);
     if (split) {
-      const value = valueFor(split.attr, raw);
-      if (value !== null) push({ line, attr: split.attr, label: label2, value, raw, owner: split.owner, declared: true });
+      for (const attr of split.attrs) {
+        if (IDENTIFIERS.has(attr.id)) {
+          const v = idValue(attr, raw);
+          if (!v) continue;
+          const others = tellsIn(`${v.rest} ${how.after ?? ""}`);
+          push({ line, attr, label: label2, value: v.value, raw: v.raw, owner: split.owner, declared: true, ownRow: split.owner !== null, ...others.length ? { others } : {} });
+          return;
+        }
+        if (how.long) continue;
+        const value = valueFor(attr, raw);
+        if (value === null) continue;
+        push({ line, attr, label: label2, value, raw, owner: split.owner, declared: true });
+        return;
+      }
       return;
     }
     const card = /^(.*?)\s*\b(?:credit |debit )?card$/i.exec(label2.replace(/[*_`]/g, "").trim());
     const cardAttr = card ? vocab.byLabel("card number", "thing") : void 0;
-    const cardValue = cardAttr ? valueFor(cardAttr, raw) : null;
-    if (cardAttr && cardValue !== null) {
-      push({ line, attr: cardAttr, label: label2, value: cardValue, raw, owner: card[1] || null, declared: true });
+    const cardValue = cardAttr ? idValue(cardAttr, raw) : null;
+    if (cardAttr && cardValue) {
+      push({ line, attr: cardAttr, label: label2, value: cardValue.value, raw: cardValue.raw, owner: card[1] || null, declared: true });
       return;
     }
-    if (declaredTable && label2.split(/\s+/).length <= 4 && label2.length <= 60 && /^[\p{L}][\p{L}\p{N} '’-]*$/u.test(label2)) {
+    if (how.table && label2.split(/\s+/).length <= 4 && label2.length <= 60 && /^[\p{L}][\p{L}\p{N} '’-]*$/u.test(label2)) {
       const v = raw.replace(/\s+/g, " ").trim();
       if (!MISSING2.test(v) && v.length <= 200 && !LINKISH.test(v)) push({ line, attr: null, label: label2, value: v, raw, owner: null, declared: true });
+    }
+  };
+  const keyword = (line, text, owner, declared, others) => {
+    for (const h of keywordHits(text)) {
+      const attr = attrById(h.id, vocab);
+      const value = attr ? valueFor(attr, h.token) : null;
+      if (!attr || value === null) continue;
+      if (out.some((o) => o.line === line && o.declared && o.attr?.id === attr.id)) continue;
+      push({ line, attr, label: attr.id, value, raw: h.token, owner: owner ?? h.owner, declared, ownRow: owner !== null, ...others?.length ? { others } : {} });
     }
   };
   const fmLines = frontmatterLines(n.text);
@@ -3007,21 +3169,27 @@ function candidatesOf(n, vocab, now, taken) {
     const line = fmLines.get(key);
     if (!line) continue;
     const label2 = key.replace(/[_-]+/g, " ").trim();
-    const attr = vocab.byLabel(label2, "thing");
-    if (attr) {
-      const value = valueFor(attr, raw);
-      if (value !== null) push({ line, attr, label: label2, value, raw, owner: null, declared: true });
-    } else if (label2.split(/\s+/).length <= 4 && label2.length <= 60) {
+    const own = vocab.byLabel(label2, "thing");
+    const attrs = own && IDENTIFIERS.has(own.id) ? [own] : [keywordAttr(label2, vocab), own].filter((a) => !!a);
+    const found = attrs.map((attr) => {
+      if (!IDENTIFIERS.has(attr.id)) return { attr, value: valueFor(attr, raw), raw };
+      const v = idValue(attr, raw);
+      return { attr, value: v?.value ?? null, raw: v?.raw ?? raw };
+    }).find((f) => f.value !== null);
+    if (found) push({ line, attr: found.attr, label: label2, value: found.value, raw: found.raw, owner: null, declared: true });
+    else if (!attrs.length && label2.split(/\s+/).length <= 4 && label2.length <= 60) {
       const v = raw.trim();
       if (!MISSING2.test(v) && v.length <= 200 && !LINKISH.test(v)) push({ line, attr: null, label: label2, value: v, raw, owner: null, declared: true });
     }
   }
   for (const b of blocks) {
-    if (b.kind === "table") tableCandidates(b, vocab, pair, push);
-    else for (const r of b.rows) {
-      const p = pairOf(r.text);
-      if (p) pair(r.line, p.label, p.value, false);
-    }
+    if (b.kind === "table") tableCandidates(b, vocab, pair, push, keyword);
+    else
+      for (const r of b.rows) {
+        const p = pairOf(r.text);
+        if (p) pair(r.line, p.label, p.value, { table: false, long: p.long, after: p.after });
+        keyword(r.line, r.text, null, false);
+      }
     for (const r of b.rows) {
       for (const m of r.text.matchAll(VIN_IN_TEXT)) {
         const vin = m[0].toUpperCase();
@@ -3034,23 +3202,119 @@ function candidatesOf(n, vocab, now, taken) {
   }
   return out;
 }
-function tableCandidates(b, vocab, pair, push) {
+function columnAttrs(header, vocab) {
+  const own = vocab.byLabel(header, "thing");
+  if (own && IDENTIFIERS.has(own.id)) return [own];
+  return [keywordAttr(header, vocab), own].filter((a) => !!a);
+}
+function tableCandidates(b, vocab, pair, push, keyword) {
   const header = b.header ?? [];
-  const cols = header.map((h, i) => i === 0 ? null : vocab.byLabel(h, "thing") ?? null);
-  if (!cols.some((a) => a && IDENTIFIERS.has(a.id))) {
-    if (header.length !== 2) return;
-    if (splitLabel(header[0], vocab)) pair(b.headerLines[0], header[0], header[1], false);
-    for (const r of b.rows) if (r.cells && r.cells.length >= 2) pair(r.line, r.cells[0], r.cells[1], true);
+  const cols = header.map((h, i) => i === 0 ? [] : columnAttrs(h, vocab));
+  const idColumns = cols.some((as) => as.some((a) => IDENTIFIERS.has(a.id)));
+  if (!idColumns && header.length === 2) {
+    if (splitLabel(header[0], vocab)) pair(b.headerLines[0], header[0], header[1], { table: false, long: false });
+    for (const r of b.rows) {
+      if (!r.cells || r.cells.length < 2) continue;
+      pair(r.line, r.cells[0], r.cells[1], { table: true, long: false });
+      const label2 = splitLabel(r.cells[0], vocab) !== null;
+      keyword(r.line, r.cells[1], label2 ? null : nameCell(r.cells[0]), label2);
+    }
     return;
   }
   for (const r of b.rows) {
-    const owner = cleanOwner(r.cells?.[0] ?? "");
-    if (!owner || LINKISH.test(owner)) continue;
-    cols.forEach((attr, i) => {
-      if (!attr) return;
-      const value = valueFor(attr, r.cells?.[i] ?? "");
-      if (value !== null) push({ line: r.line, attr, label: header[i], value, raw: r.cells?.[i] ?? "", owner, declared: true });
+    const cells = r.cells ?? [];
+    const owner = rowOwner(cells[0] ?? "");
+    if (LINKISH.test(cells[0] ?? "")) continue;
+    const tells = [];
+    const used = /* @__PURE__ */ new Set();
+    if (owner)
+      cols.forEach((attrs, i) => {
+        const cell = cells[i] ?? "";
+        for (const attr of attrs) {
+          if (IDENTIFIERS.has(attr.id)) {
+            const v = idValue(attr, cell);
+            if (!v) continue;
+            push({ line: r.line, attr, label: header[i], value: v.value, raw: v.raw, owner, declared: true, ownRow: true, others: tells });
+            used.add(i);
+            return;
+          }
+          const value = valueFor(attr, cell);
+          if (value === null) continue;
+          push({ line: r.line, attr, label: header[i], value, raw: cell, owner, declared: true, ownRow: true, others: tells });
+          used.add(i);
+          return;
+        }
+      });
+    const name = nameCell(cells[0] ?? "");
+    cells.forEach((text, i) => {
+      if (i > 0 && !used.has(i) && !keywordHits(text).length) tells.push({ col: header[i] ?? "", text });
     });
+    cells.forEach((cell, i) => {
+      if ((i > 0 || !name) && !cols[i]?.length) keyword(r.line, cell, name, false, tells);
+    });
+  }
+}
+function splitUnits(settled) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const s of settled) {
+    if (s.status !== "yes" || s.by !== "rule" || !s.c.ownRow) continue;
+    const k = ownerKey(s.owner);
+    groups.set(k, [...groups.get(k) ?? [], s]);
+  }
+  const at = (s) => `${s.c.path}\0${String(s.c.line).padStart(8, "0")}`;
+  for (const group of groups.values()) {
+    if (new Set(group.map(at)).size < 2) continue;
+    const perRow = (id2) => {
+      const per = /* @__PURE__ */ new Map();
+      for (const s of group) if (s.c.attr?.id === id2) per.set(at(s), (per.get(at(s)) ?? /* @__PURE__ */ new Set()).add(String(s.c.value).toLowerCase()));
+      return per;
+    };
+    const ids = [...new Set(group.flatMap((s) => s.c.attr && UNIQUE.has(s.c.attr.id) ? [s.c.attr.id] : []))];
+    const id = ids.find((a) => {
+      const per = perRow(a);
+      return [...per.values()].every((v) => v.size === 1) && new Set([...per.values()].flatMap((v) => [...v])).size >= 2;
+    });
+    if (!id) continue;
+    const units = /* @__PURE__ */ new Map();
+    for (const [row, v] of [...perRow(id)].sort((a, b) => a[0] < b[0] ? -1 : 1)) units.set([...v][0], [...units.get([...v][0]) ?? [], row]);
+    const rows = [...units.values()];
+    const othersOf = (rs) => group.find((s) => rs.includes(at(s)) && s.c.others?.length)?.c.others ?? [];
+    const byTell = (os) => [...os].sort((a, b) => Number(!TELL_COL.test(a.col)) - Number(!TELL_COL.test(b.col)));
+    const distinct = (texts) => texts.every(Boolean) && new Set(texts.map((t) => t.toLowerCase())).size === texts.length;
+    const cols = [...new Set(rows.flatMap((rs) => byTell(othersOf(rs)).map((o) => o.col)))];
+    let tells = null;
+    for (const col of cols) {
+      const texts = rows.map((rs) => tellText(othersOf(rs).find((o) => o.col === col)?.text ?? ""));
+      if (distinct(texts)) {
+        tells = texts;
+        break;
+      }
+    }
+    if (!tells) {
+      const texts = rows.map((rs) => byTell(othersOf(rs)).map((o) => tellText(o.text)).find(Boolean) ?? "");
+      if (distinct(texts)) tells = texts;
+    }
+    const owner = group[0].owner;
+    rows.forEach((rs, k) => {
+      const name = tells ? `${owner}, ${tells[k]}` : `${owner} #${k + 1}`;
+      for (const s of group) if (rs.includes(at(s))) s.owner = name;
+    });
+  }
+}
+function adoptOwners(settled) {
+  const key = (s) => `${s.c.attr.id}\0${String(s.c.value).toLowerCase()}`;
+  const owners = /* @__PURE__ */ new Map();
+  for (const s of settled) {
+    if (s.status !== "yes" || s.by !== "rule" || !s.c.declared || !s.c.attr || !UNIQUE.has(s.c.attr.id)) continue;
+    owners.set(key(s), (owners.get(key(s)) ?? /* @__PURE__ */ new Map()).set(ownerKey(s.owner), s.owner));
+  }
+  for (const s of settled) {
+    if (s.c.declared || !s.c.attr || !UNIQUE.has(s.c.attr.id) || s.by === "person") continue;
+    if (s.status !== "open" && s.status !== "yes") continue;
+    const named = owners.get(key(s));
+    if (named?.size !== 1) continue;
+    Object.assign(s, { owner: [...named.values()][0], by: "rule", status: "yes" });
+    delete s.prompt;
   }
 }
 function detectFacts(notes, opts) {
@@ -3082,6 +3346,8 @@ function detectFacts(notes, opts) {
   }
   for (const s of settled) if (s.status === "open" && s.c.attr && PERSON_PROPERTIES.has(s.c.attr.id)) s.status = "person";
   const usable = settled.filter((s) => !s.c.attr || IDENTIFIERS.has(s.c.attr.id) || THING_PROPERTIES.has(s.c.attr.id) || PERSON_PROPERTIES.has(s.c.attr.id));
+  splitUnits(usable);
+  adoptOwners(usable);
   const anchored = new Set(usable.filter((s) => s.status === "yes" && s.c.attr && IDENTIFIERS.has(s.c.attr.id)).map((s) => ownerKey(s.owner)));
   const kept = usable.filter((s) => s.status !== "yes" || anchored.has(ownerKey(s.owner)) || s.c.attr && IDENTIFIERS.has(s.c.attr.id));
   const facts = kept.filter((s) => s.status !== "open" || s.c.attr && IDENTIFIERS.has(s.c.attr.id));
@@ -3106,14 +3372,16 @@ function detectFacts(notes, opts) {
   }
   const attrsOf = /* @__PURE__ */ new Map();
   for (const s of facts) if (s.status === "yes" && s.c.attr) attrsOf.set(ownerKey(s.owner), (attrsOf.get(ownerKey(s.owner)) ?? /* @__PURE__ */ new Set()).add(s.c.attr.id));
-  const familyOf = (owner) => {
+  const familyOf = (owner, attr) => {
+    if (attr && MASKED.has(attr)) return FAMILIES.find((f) => f.attributes.includes(attr)) ?? null;
     const has = attrsOf.get(ownerKey(owner)) ?? /* @__PURE__ */ new Set();
-    return FAMILIES.find((f) => f.attributes.some((a) => has.has(a))) ?? null;
+    const fams = FAMILIES.filter((f) => f.attributes.some((a) => has.has(a)));
+    return fams.find((f) => !f.private) ?? fams[0] ?? null;
   };
-  const thingName = (owner, fam) => {
+  const thingName = (owner, fam, attr) => {
     if (!fam?.noun) return owner;
     const has = [...attrsOf.get(ownerKey(owner)) ?? []].filter((a) => fam.noun[a]);
-    const noun = fam.noun[has[0] ?? ""] ?? "";
+    const noun = fam.noun[attr && fam.noun[attr] ? attr : has[0] ?? ""] ?? "";
     return noun && !ownerKey(owner).includes(noun.toLowerCase()) ? `${owner} ${noun}` : owner;
   };
   const answer = opts.answer ?? "yes";
@@ -3122,10 +3390,10 @@ function detectFacts(notes, opts) {
   const open2 = [];
   const itemSeen = /* @__PURE__ */ new Set();
   for (const s of facts) {
-    const fam = s.owner ? familyOf(s.owner) : null;
+    const fam = s.owner ? familyOf(s.owner, s.c.attr?.id ?? null) : null;
     const status = answer === "no" && (s.status === "yes" || s.status === "open") ? "no" : s.status;
     const attribute = s.c.attr ? s.c.attr.id : s.c.label;
-    const name = s.owner && status === "yes" ? thingName(s.owner, fam) : s.owner;
+    const name = s.owner && status === "yes" ? thingName(s.owner, fam, s.c.attr?.id ?? null) : s.owner;
     lines.push({
       id: s.c.id,
       path: s.c.path,
@@ -3147,7 +3415,8 @@ function detectFacts(notes, opts) {
       path: s.c.path,
       line: s.c.line,
       owner: name,
-      key: attribute,
+      // an identifier of ours goes by its label ("permit number"), as a field the person named
+      key: LOCAL[attribute]?.label ?? attribute,
       value: s.c.value,
       by: s.by,
       ...s.prompt ? { prompt: s.prompt } : {},

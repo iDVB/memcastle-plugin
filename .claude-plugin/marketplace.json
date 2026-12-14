@@ -10,7 +10,7 @@
       "name": "memcastle",
       "description": "Connects the Memcastle MCP server, adds the memory skill (when to recall, what to save and where to file it), and puts the session digest in context before your first prompt.",
       "source": "./plugin",
-      "version": "0.8.0"
+      "version": "0.8.1"
     }
   ]
 }
