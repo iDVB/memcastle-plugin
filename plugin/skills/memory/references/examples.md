@@ -53,9 +53,11 @@ team's shared space. Each case shows what the person said and what you do.
 
 ## Recall
 
-27. "What's Alex's shoe size?" → `memory_recall` "Alex shoe size". Empty → widen ("Alex Smith", "shoe size").
-    Still nothing → "I don't have that saved."
+27. "What's Alex's shoe size?" → `memory_recall` "Alex shoe size"; answer with the size alone. Two values
+    (`disputed`) → show both and ask which is right. Empty → widen ("Alex Smith", "shoe size"). Still nothing → "I
+    don't have that saved."
 28. "What did we decide about the logo?" → recall "logo decision"; cite the bucket in the answer.
-29. "Where did I put the spare key?" → recall "spare key"; answer with where it came from.
+29. "Where did I put the spare key?" → recall "spare key"; answer with the place alone. Say which note said so
+    only if they ask.
 30. The calendar says the trip is the 12th; memory says the 14th. → tell the person they differ, use the calendar,
     offer to update the memory.

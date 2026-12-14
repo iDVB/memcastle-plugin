@@ -103,6 +103,19 @@ one id, and it is undone as one.
    write your own. Then ask once: **"Keep these answers, or tell me which to change?"** Record each change with
    `--sort <id>=yes` or `--sort <id>=no`, using the item's `id`.
 
+   **Facts.** One `sortIt` item may be the exact values the import can save as facts about the thing they belong to: a
+   car's VIN and plate, a serial, policy, account or card number, and what the same note says about it (make, year,
+   colour). `plan.facts` lists each with its `id`, `owner`, `attribute`, `shown` value and `status`. Show `shown` as it
+   is (bank, card and ID numbers come masked to their last four digits). For each `open` one the import couldn't tell
+   whose it is: show its line and note, ask whose it is or whether to leave it out, and record the answers:
+
+   ```sh
+   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --fact fa-1a2b3c4d=Minivan --fact fa-5e6f7a8b=no --json
+   ```
+
+   An open fact nobody answers is left out. Facts go to their Personal space only. Passwords are never saved as facts:
+   they are in the secret review, and the summary tells them to keep passwords in a password manager.
+
    Read the bucket names and team spaces from `memory_context`. Before the dry run, pass the Personal bucket names as
    `--buckets`, and any folder or tag they asked to have in its own bucket as `--bucket-by`:
 
@@ -122,7 +135,7 @@ one id, and it is undone as one.
    stays private. Attached files stay private either way. A team bucket that asks for approval can't take an import.
 
 8. **Import, one command, only after a yes.** Pass the same `--choose`, `--exclude`, `--trusted`, `--keep`, `--remove`,
-   `--sort`, `--sort-as`, `--team`, `--buckets`, `--bucket-by` and `--outside` you used in the dry run:
+   `--sort`, `--sort-as`, `--fact`, `--team`, `--buckets`, `--bucket-by` and `--outside` you used in the dry run:
 
    ```sh
    "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --write
@@ -146,7 +159,7 @@ one id, and it is undone as one.
    (`Run id:`), the **vault line it printed** (`Vault: <id> (source …, hash …)`), the options used (`--choose`,
    `--exclude`, `--trusted`, `--sort`, `--outside`), the groups with their counts, and "undo with the memcastle:import skill". Skip this if
    it added nothing. Then give them the summary in a few lines: counts per group, files stored, what was masked, what
-   was refused (`--show-refused` names those notes).
+   was refused (`--show-refused` names those notes), the facts saved, and its line about passwords if it printed one.
 11. Suggest a few real questions to try against it.
 
 Running it again is safe: unchanged notes and files already stored are not sent again. Notes changed since an earlier
@@ -165,7 +178,8 @@ Find the import id (`memory_recall` "notes import id"), confirm with the person 
 "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <import-id>
 ```
 
-To take out one group (and the files that belong to it) and leave the rest:
+To take out one group (and the files that belong to it) and leave the rest (`--group facts` takes out only the facts
+it saved):
 
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <import-id> --group <group>

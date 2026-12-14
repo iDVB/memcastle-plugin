@@ -557,12 +557,39 @@ ${line}`)) continue;
     return out;
   };
 }
+function factLists(folder, team = /* @__PURE__ */ new Set()) {
+  const find = (folder.plan.sort ?? []).find((f) => f.kind === "facts");
+  if (!find || find.answer !== "yes") return [];
+  const byCatalog = /* @__PURE__ */ new Map();
+  const byThing = /* @__PURE__ */ new Map();
+  for (const f of folder.facts?.items ?? []) {
+    if (team.has(f.path)) continue;
+    if (!byCatalog.has(f.catalog)) byCatalog.set(f.catalog, { name: f.catalog, find: find.id, facts: true, items: [] });
+    const key = `${f.catalog}
+${f.owner.toLowerCase()}
+${f.path}`;
+    if (!byThing.has(key)) {
+      const thing2 = { name: f.owner, set: {}, path: f.path, line: f.line, facts: [] };
+      byThing.set(key, thing2);
+      byCatalog.get(f.catalog).items.push(thing2);
+    }
+    const thing = byThing.get(key);
+    thing.set[f.key] = f.value;
+    thing.facts.push({ key: f.key, line: f.line, by: f.by, ...f.prompt ? { prompt: f.prompt } : {} });
+  }
+  return [...byCatalog.values()].map((x) => {
+    const keys = [...new Set(x.items.flatMap((t) => Object.keys(t.set)))];
+    const number = (k) => x.items.every((t) => !(k in t.set) || typeof t.set[k] === "number");
+    return { ...x, fields: keys.map((key) => ({ key, type: number(key) ? "number" : "text" })) };
+  });
+}
 function sortPlan(folder, sortAs = {}, team = /* @__PURE__ */ new Set()) {
   const without = (x, key) => team.size ? { ...x, [key]: x[key].filter((r) => !team.has(r.path)) } : x;
   const series = (folder.series ?? []).map((x) => without(x, "records")).filter((x) => x.records.length);
   const lists = (folder.catalogs ?? []).map((x) => without(x, "items")).filter((x) => x.items.length);
+  const facts = factLists(folder, team);
   const named = new Map(Object.entries(sortAs).map(([k, v]) => [seriesKey(k), v]));
-  const names = [...series, ...lists].map((s) => s.name);
+  const names = [...new Set([...series, ...lists, ...facts].map((s) => s.name))];
   const unknown = [...named.keys()].filter((k) => !names.some((n) => seriesKey(n) === k));
   if (unknown.length) throw new Error(`--sort-as names no series or list of this folder: ${unknown.join(", ")}. They are: ${names.join(", ") || "none"}.`);
   const into = (s) => ({ ...s, into: named.get(seriesKey(s.name)) ?? s.name, named: named.has(seriesKey(s.name)) });
@@ -575,13 +602,23 @@ function sortPlan(folder, sortAs = {}, team = /* @__PURE__ */ new Set()) {
   };
   return {
     series: series.slice(0, SERIES_MAX).map(into),
-    catalogs: lists.slice(0, CATALOGS_MAX).map((x) => ({ ...into(x), bucket: listBucket(x) })),
+    catalogs: [...lists.slice(0, CATALOGS_MAX).map((x) => ({ ...into(x), bucket: listBucket(x) })), ...facts.map(into)].slice(0, CATALOGS_MAX),
     buckets: finds.map((f) => ({ key: f.id, name: f.name.slice(0, 100), ...f.via === "folder" ? { folder: f.name } : {} })),
     bucketOfPath
   };
 }
 var sendable = (r) => r.name.length <= 200 && Object.entries(r.set).every(([k, v]) => k.length <= 60 && String(v).length <= 1e3);
-var listDeclarations = (catalogs) => catalogs.map((c) => ({ name: c.into, fields: c.fields.filter((f) => f.key.length <= 60).slice(0, 40), ...c.bucket ? { bucket: c.bucket } : {}, ...c.named ? { named: true } : {} }));
+var listDeclarations = (catalogs) => {
+  const byName = /* @__PURE__ */ new Map();
+  for (const c of catalogs) {
+    const key = c.into.toLowerCase();
+    const was = byName.get(key);
+    const fields = [...was?.fields ?? [], ...c.fields.filter((f) => f.key.length <= 60 && !was?.fields.some((w) => w.key === f.key))].slice(0, 40);
+    const bucket = was ? was.bucket : c.bucket;
+    byName.set(key, { name: was?.name ?? c.into, fields, ...bucket ? { bucket } : {}, ...was?.named || c.named ? { named: true } : {} });
+  }
+  return [...byName.values()];
+};
 var sortDeclarations = (series) => series.map((s) => ({ name: s.into, kind: s.kind, ...s.unit ? { unit: s.unit } : {}, ...s.named ? { named: true } : {} }));
 function listError(issues, catalogs) {
   const lines = [];
@@ -784,7 +821,7 @@ Import run ${runId} started. If it is interrupted, run the same command to conti
     }
     s.files.done = items.filter((f) => f.done).length;
     if (resumed) out(`${result.files.alreadyIn} of ${items.length} files are already in.`);
-    const over = [...(folder.series ?? []).slice(series.length).flatMap((x) => x.records), ...(folder.catalogs ?? []).slice(catalogs.length).flatMap((x) => x.items)];
+    const over = [...(folder.series ?? []).slice(series.length).flatMap((x) => x.records), ...(folder.catalogs ?? []).slice(catalogs.filter((x) => !x.facts).length).flatMap((x) => x.items)];
     const refusedLines = new Set([...over, ...catalogs.flatMap((x) => x.items.filter((r2) => !sendable(r2)))].map((r2) => `${r2.path}
 ${r2.line}`));
     const groupOf = new Map(docs.map((d) => [d.path, d.group]));
@@ -817,10 +854,10 @@ ${page2[no.index].line}`);
     for (const x of catalogs) {
       const rows = x.items.filter((r2) => !before.has(r2.path) && sendable(r2));
       if (!rows.length) continue;
-      const sum2 = { name: x.name, into: x.into, rows: rows.length, written: 0, refused: 0 };
+      const sum2 = { name: x.name, into: x.into, rows: rows.length, written: 0, refused: 0, ...x.facts ? { facts: true, kept: 0 } : {} };
       const send2 = async (group, page2) => {
         const where = `/v1/imports/${runId}/things`;
-        const r2 = await api.call("POST", where, { catalog: x.into, group, items: page2.map((t) => ({ name: t.name, set: t.set, doc: t.path })) });
+        const r2 = await api.call("POST", where, { catalog: x.into, group, items: page2.map((t) => ({ name: t.name, set: t.set, doc: t.path, ...t.facts ? { facts: t.facts } : {} })) });
         if (r2.status === 413 && page2.length > 1) {
           const mid = Math.ceil(page2.length / 2);
           await send2(group, page2.slice(0, mid));
@@ -835,14 +872,17 @@ ${page2[no.index].line}`);
 ${t.line}`);
           } else sum2.written++;
         });
+        if (x.facts) sum2.kept += r2.json?.kept?.length ?? 0;
       };
-      for (const group of new Set(rows.map((r2) => groupOf.get(r2.path) ?? "notes"))) {
-        const of = rows.filter((r2) => (groupOf.get(r2.path) ?? "notes") === group);
+      const groupOfRow = (r2) => x.facts ? "facts" : groupOf.get(r2.path) ?? "notes";
+      for (const group of new Set(rows.map(groupOfRow))) {
+        const of = rows.filter((r2) => groupOfRow(r2) === group);
         for (let i = 0; i < of.length; i += THINGS_PAGE) await send2(group, of.slice(i, i + THINGS_PAGE));
       }
       ;
       (result.lists ??= []).push(sum2);
-      out(`Catalog ${x.into}: ${sum2.written} of ${sum2.rows} things written${sum2.refused ? `, ${sum2.refused} left in their notes` : ""}.`);
+      if (x.facts) out(`Facts in ${x.into}: ${sum2.written} of ${sum2.rows} things written${sum2.kept ? `, ${sum2.kept} value(s) left as you had said them` : ""}${sum2.refused ? `, ${sum2.refused} not written` : ""}.`);
+      else out(`Catalog ${x.into}: ${sum2.written} of ${sum2.rows} things written${sum2.refused ? `, ${sum2.refused} left in their notes` : ""}.`);
     }
     const todo = docs.filter((d) => !before.has(d.path));
     result.notes.alreadyIn = docs.length - todo.length;
@@ -1782,419 +1822,6 @@ function evidenceLines(ev) {
   return out;
 }
 
-// ../../packages/import/src/split.ts
-var SECTION_MAX = 2400;
-var TABLE_ROWS_MAX = 40;
-var lineList = (text) => text.split("\n").map((l) => l.endsWith("\r") ? l.slice(0, -1) : l);
-function frontmatter(lines) {
-  if (lines[0]?.trim() !== "---") return { fm: {}, bodyStart: 0 };
-  let end = -1;
-  for (let i = 1; i < lines.length; i++)
-    if (lines[i].trim() === "---") {
-      end = i;
-      break;
-    }
-  if (end < 0) return { fm: {}, bodyStart: 0 };
-  const fm = {};
-  let listKey = null;
-  for (const l of lines.slice(1, end)) {
-    const item = /^\s+-\s+(.*)$/.exec(l) ?? /^-\s+(.*)$/.exec(l);
-    if (item && listKey) {
-      const v = unquote(item[1]);
-      const cur = fm[listKey];
-      fm[listKey] = Array.isArray(cur) ? [...cur, v] : [v];
-      continue;
-    }
-    const m = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(l);
-    if (!m) continue;
-    const [, key, raw] = m;
-    if (raw.trim() === "") {
-      listKey = key;
-      fm[key] = [];
-    } else {
-      listKey = null;
-      const inline = /^\[(.*)\]$/.exec(raw.trim());
-      fm[key] = inline ? inline[1].split(",").map((x) => unquote(x)).filter((x) => x.length > 0) : unquote(raw);
-    }
-  }
-  return { fm, bodyStart: end + 1 };
-}
-var unquote = (v) => v.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
-var isTable = (l) => /^\|.*\|\s*$/.test(l);
-var isSep = (l) => /^\|(\s*:?-+:?\s*\|)+\s*$/.test(l);
-var HEADING = /^(#{1,6})\s+(.*)$/;
-var FENCE = /^\s*(```|~~~)/;
-function sectionsOf(lines, bodyStart, opts = {}) {
-  const maxChars = opts.maxChars ?? SECTION_MAX;
-  const maxRows = opts.maxRows ?? TABLE_ROWS_MAX;
-  const out = [];
-  const stack = [];
-  let cur = null;
-  let fenced = false;
-  const flush = () => {
-    if (!cur) return;
-    const body = cur.idx.filter((i) => lines[i].trim() !== "");
-    if (body.length && !(body.length === 1 && HEADING.test(lines[body[0]]))) out.push(...splitLong(cur, lines, maxChars, maxRows));
-    cur = null;
-  };
-  for (let i = bodyStart; i < lines.length; i++) {
-    const l = lines[i];
-    if (FENCE.test(l)) fenced = !fenced;
-    const m = fenced ? null : HEADING.exec(l);
-    if (m) {
-      flush();
-      const level = m[1].length;
-      while (stack.length && stack.at(-1).level >= level) stack.pop();
-      stack.push({ level, text: m[2].trim() });
-      cur = { headingPath: stack.map((s) => s.text), idx: [i] };
-    } else {
-      cur ??= { headingPath: [], idx: [] };
-      cur.idx.push(i);
-    }
-  }
-  flush();
-  return out.map((s, ord) => ({ ...s, ord }));
-}
-function splitLong(cur, lines, maxChars, maxRows) {
-  const parts = [];
-  let buf = [];
-  let header = null;
-  let partHeader = null;
-  let rows = 0;
-  const len = () => buf.reduce((n, i) => n + lines[i].length + 1, 0);
-  const emit = () => {
-    const real = buf.filter((i) => lines[i].trim() !== "");
-    if (real.length) {
-      const text = [...partHeader && !real.includes(partHeader[0]) ? partHeader.map((i) => lines[i]) : [], ...buf.map((i) => lines[i])].join("\n").trim();
-      parts.push({ headingPath: cur.headingPath, lineStart: real[0] + 1, lineEnd: real.at(-1) + 1, text });
-    }
-    buf = [];
-    partHeader = null;
-    rows = 0;
-  };
-  for (let k = 0; k < cur.idx.length; k++) {
-    const i = cur.idx[k];
-    const l = lines[i];
-    const next = cur.idx[k + 1];
-    if (isTable(l) && next !== void 0 && isSep(lines[next]) && !isTable(lines[i - 1] ?? "")) header = [i, next];
-    if (!isTable(l)) header = header && isTable(lines[i - 1] ?? "") && l.trim() === "" ? null : header;
-    const inRows = header !== null && isTable(l) && !header.includes(i);
-    if (inRows) rows++;
-    const tooLong = len() + l.length > maxChars || inRows && rows > maxRows;
-    const boundary = !(header && header.includes(i));
-    if (tooLong && boundary && buf.some((j) => lines[j].trim() !== "")) {
-      emit();
-      if (inRows) rows++;
-    }
-    if (inRows && !partHeader) partHeader = header;
-    buf.push(i);
-  }
-  emit();
-  return parts;
-}
-var linkName = (target2) => (target2.split("/").at(-1) ?? target2).replace(/\.md$/i, "").trim().toLowerCase();
-function linksOf(lines, bodyStart) {
-  const out = [];
-  let fenced = false;
-  for (let i = bodyStart; i < lines.length; i++) {
-    const l = lines[i];
-    if (FENCE.test(l)) {
-      fenced = !fenced;
-      continue;
-    }
-    if (fenced) continue;
-    for (const m of l.matchAll(/(!?)\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/g)) {
-      const target2 = m[2].trim();
-      if (target2) out.push({ ord: out.length, kind: m[1] ? "embed" : "wikilink", target: target2, name: linkName(target2), line: i + 1 });
-    }
-    for (const m of l.matchAll(/(?<!!)\[[^\]\n]*\]\(([^)\s]+\.[A-Za-z0-9]{1,8})(?:#[^)\s]*)?\)/g)) {
-      const href = m[1];
-      if (/^[a-z][a-z0-9+.-]*:/i.test(href)) continue;
-      let target2 = href;
-      try {
-        target2 = decodeURIComponent(href);
-      } catch {
-      }
-      out.push({ ord: out.length, kind: "markdown", target: target2, name: linkName(target2), line: i + 1 });
-    }
-  }
-  return out;
-}
-function pointersOf(fm, firstOrd) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const v of Object.values(fm).flat()) {
-    const t = String(v).replace(/^\[\[|\]\]$/g, "").split("|")[0].trim();
-    if (!t || t.length > 300 || t.includes("://") || /\.md$/i.test(t) || !/\.[a-z][a-z0-9]{1,4}$/i.test(t)) continue;
-    const name = linkName(t);
-    if (seen.has(name)) continue;
-    seen.add(name);
-    out.push({ ord: firstOrd + out.length, kind: "wikilink", target: t, name, line: 0 });
-  }
-  return out;
-}
-var first = (v) => (Array.isArray(v) ? v[0] : v)?.trim() || void 0;
-function titleOf(fm, lines, bodyStart, path) {
-  const t = first(fm.title);
-  if (t) return t;
-  let fenced = false;
-  for (let i = bodyStart; i < lines.length; i++) {
-    if (FENCE.test(lines[i])) fenced = !fenced;
-    const m = fenced ? null : /^#\s+(.*)$/.exec(lines[i]);
-    if (m?.[1]?.trim()) return m[1].trim();
-  }
-  return (path.split("/").at(-1) ?? path).replace(/\.md$/i, "") || path;
-}
-function splitDoc(text, path, opts = {}) {
-  const lines = lineList(text);
-  const { fm, bodyStart } = frontmatter(lines);
-  const links = linksOf(lines, bodyStart);
-  return {
-    frontmatter: fm,
-    title: titleOf(fm, lines, bodyStart, path),
-    sections: sectionsOf(lines, bodyStart, opts),
-    links: [...links, ...pointersOf(fm, links.length)],
-    lines: lines.length
-  };
-}
-
-// ../../packages/import/src/oversize.ts
-var FENCE2 = /^\s{0,3}(```|~~~)/;
-var HEADING2 = /^(#{1,6})\s+\S/;
-function levels(lines) {
-  let fenced = false;
-  return lines.map((l) => {
-    if (FENCE2.test(l)) {
-      fenced = !fenced;
-      return 0;
-    }
-    if (fenced) return 0;
-    const m = HEADING2.exec(l);
-    return m ? m[1].length : 0;
-  });
-}
-var size = (lines) => lines.reduce((a, l) => a + l.length + 1, 0);
-function cutAtHeadings(lines, level) {
-  const lv = levels(lines);
-  const pieces2 = [];
-  let cur = [];
-  lines.forEach((l, i) => {
-    if (lv[i] > 0 && lv[i] <= level && cur.length) {
-      pieces2.push(cur);
-      cur = [];
-    }
-    cur.push(l);
-  });
-  if (cur.length) pieces2.push(cur);
-  return pieces2;
-}
-function cutAtParagraphs(lines) {
-  let fenced = false;
-  const pieces2 = [];
-  let cur = [];
-  for (const l of lines) {
-    if (FENCE2.test(l)) fenced = !fenced;
-    cur.push(l);
-    if (!fenced && l.trim() === "" && cur.some((x) => x.trim() !== "")) {
-      pieces2.push(cur);
-      cur = [];
-    }
-  }
-  if (cur.length) pieces2.push(cur);
-  return pieces2;
-}
-function cutLine(line, max) {
-  const out = [];
-  let rest = line;
-  while (rest.length > max) {
-    let at = rest.lastIndexOf(" ", max);
-    if (at < max / 2) at = max;
-    out.push(rest.slice(0, at));
-    rest = rest.slice(at).replace(/^ /, "");
-  }
-  out.push(rest);
-  return out;
-}
-function pieces(lines, max, cap, path, level = 1) {
-  const ok = (ls) => size(ls) <= max && splitDoc(ls.join("\n"), path).sections.length <= cap;
-  if (ok(lines)) return [lines];
-  if (level <= 6) {
-    const cut2 = cutAtHeadings(lines, level);
-    if (cut2.length > 1) return cut2.flatMap((p) => pieces(p, max, cap, path, level + 1));
-    return pieces(lines, max, cap, path, level + 1);
-  }
-  const paras = cutAtParagraphs(lines);
-  if (paras.length > 1) return paras.flatMap((p) => ok(p) ? [p] : cutLines(p, max));
-  return cutLines(lines, max);
-}
-function cutLines(lines, max) {
-  const out = [];
-  let cur = [];
-  const flush = () => {
-    if (cur.length) out.push(cur);
-    cur = [];
-  };
-  for (const l of lines) {
-    if (l.length + 1 > max) {
-      flush();
-      for (const w of cutLine(l, max - 1)) out.push([w]);
-    } else {
-      if (size(cur) + l.length + 1 > max) flush();
-      cur.push(l);
-    }
-  }
-  flush();
-  return out;
-}
-function fmWith(fmLines, title) {
-  const body = fmLines.length ? fmLines.slice(1, -1).filter((l) => !/^title\s*:/i.test(l)) : [];
-  return ["---", `title: ${JSON.stringify(title)}`, ...body, "---"];
-}
-var lineList2 = (text) => text.split("\n").map((l) => l.endsWith("\r") ? l.slice(0, -1) : l);
-function fits(text, path, { maxChars, maxSections }) {
-  return text.length <= maxChars && splitDoc(text, path).sections.length <= maxSections;
-}
-function splitOversize(text, path, { maxChars, maxSections }) {
-  if (fits(text, path, { maxChars, maxSections })) return null;
-  const lines = lineList2(text);
-  const { bodyStart } = frontmatter(lines);
-  const fmLines = lines.slice(0, bodyStart);
-  const body = lines.slice(bodyStart);
-  const baseTitle = splitDoc(text, path).title;
-  const stem2 = path.replace(/\.md$/i, "");
-  const fmChars = size(fmWith(fmLines, `${baseTitle} (part 99 of 99)`)) + 2;
-  for (let budget = maxChars - fmChars - 200, share = 1; budget > 500; budget = Math.floor(budget * 0.85), share *= 0.85) {
-    const packed = [];
-    let cur = [];
-    let curSections = 0;
-    for (const p of pieces(body, budget, Math.max(1, Math.floor(maxSections * share)), path)) {
-      const n = Math.max(1, splitDoc(p.join("\n"), path).sections.length);
-      if (cur.length && (size(cur) + size(p) > budget || curSections + n > maxSections * share)) {
-        packed.push(cur);
-        cur = [];
-        curSections = 0;
-      }
-      cur.push(...p);
-      curSections += n;
-    }
-    if (cur.length) packed.push(cur);
-    const of = packed.length;
-    const parts = packed.map((p, i) => {
-      const title = `${baseTitle} (part ${i + 1} of ${of})`;
-      return {
-        path: i === 0 ? path : `${stem2} (part ${i + 1} of ${of}).md`,
-        text: `${fmWith(fmLines, title).join("\n")}
-${p.join("\n")}`,
-        part: i + 1,
-        of
-      };
-    });
-    if (parts.every((x) => fits(x.text, x.path, { maxChars, maxSections }))) return parts;
-  }
-  throw new Error(`could not split ${path} into parts under the limits`);
-}
-
-// ../../packages/import/src/secrets.ts
-function labelBefore(prefix) {
-  const m = /([A-Za-z_][\w.-]{0,40})["']?\s*[:=]\s*["']?[^\s"'&?]*$/.exec(prefix);
-  return m ? m[1].toLowerCase() : "";
-}
-var maskValue = (v) => v.length <= 6 ? "•".repeat(Math.max(3, v.length)) : `${v.slice(0, 2)}${"•".repeat(6)}`;
-var lineStarts = (text) => {
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
-  return starts;
-};
-function hitsOf(find, text, path) {
-  const found = find(text);
-  if (!found.length) return [];
-  const starts = lineStarts(text);
-  const lineOf = (pos) => {
-    let lo = 0;
-    let hi = starts.length - 1;
-    while (lo < hi) {
-      const mid = lo + hi + 1 >> 1;
-      if (starts[mid] <= pos) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
-  };
-  const fmEnd = (() => {
-    if (!/^---\r?\n/.test(text)) return -1;
-    const m = /\n---\s*(\r?\n|$)/.exec(text.slice(3));
-    return m ? lineOf(3 + m.index + 1) : -1;
-  })();
-  const byLine = /* @__PURE__ */ new Map();
-  for (const f of found) {
-    const li = lineOf(f.start);
-    byLine.set(li, [...byLine.get(li) ?? [], f]);
-  }
-  return found.map((f) => {
-    const li = lineOf(f.start);
-    const ls = starts[li];
-    const le = li + 1 < starts.length ? starts[li + 1] - 1 : text.length;
-    const value = text.slice(f.start, f.end);
-    let line = "";
-    let at = ls;
-    let col = 0;
-    for (const o of byLine.get(li)) {
-      line += text.slice(at, o.start);
-      if (o === f) col = line.length;
-      line += maskValue(text.slice(o.start, o.end));
-      at = o.end;
-    }
-    line += text.slice(at, le);
-    const shown = maskValue(value);
-    const a = Math.max(0, col - 24);
-    const b = Math.min(line.length, col + shown.length + 12);
-    const hash = sha256(value);
-    return {
-      path,
-      type: f.type,
-      label: labelBefore(text.slice(ls, f.start)),
-      line: li + 1,
-      inFrontmatter: fmEnd >= 0 && li <= fmEnd,
-      start: f.start,
-      end: f.end,
-      hash,
-      key: sha256(`${hash}\0${path}\0${f.type}`),
-      preview: `${a > 0 ? "…" : ""}${line.slice(a, b).trim()}${b < line.length ? "…" : ""}`.replace(/\s+/g, " ")
-    };
-  });
-}
-var hitId = (h) => `h-${h.key.slice(0, 8)}`;
-var groupKey = (h) => `${h.type}|${h.label}`;
-var groupId = (h) => `g-${sha256(groupKey(h)).slice(0, 8)}`;
-function groupHits(hits, decide2, { samples = 3 } = {}) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const h of hits) {
-    const id = groupId(h);
-    if (!groups.has(id)) groups.set(id, { id, type: h.type, label: h.label, count: 0, notes: /* @__PURE__ */ new Set(), decided: { keep: 0, remove: 0, undecided: 0 }, samples: [] });
-    const g = groups.get(id);
-    g.count++;
-    g.notes.add(h.path);
-    g.decided[decide2(h) ?? "undecided"]++;
-    if (g.samples.length < samples && !g.samples.some((s) => s.path === h.path)) g.samples.push(h);
-  }
-  return [...groups.values()].map((g) => ({ ...g, notes: g.notes.size })).sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : 1));
-}
-function decide(review, hits, { keep = [], remove = [] }) {
-  let n = 0;
-  const apply = (ids, value) => {
-    for (const id of ids) {
-      const hit = hits.filter((h) => id === groupId(h) || id === hitId(h));
-      if (!hit.length) throw new Error(`no secret hit or group ${id} in this folder: use an id from the dry run`);
-      for (const h of hit) {
-        review.decisions[h.key] = value;
-        n++;
-      }
-    }
-  };
-  apply(keep, "keep");
-  apply(remove, "remove");
-  return n;
-}
-
 // ../../packages/import/src/sort.ts
 var THRESHOLDS = {
   parse: 0.9,
@@ -2208,7 +1835,7 @@ var THRESHOLDS = {
   checklists: { items: 5, listShare: 0.7, checkboxShare: 0.5, itemChars: 100 },
   bucketTagNotes: 10
 };
-var LEARN = { series: "import.sort.series", catalog: "import.sort.catalog", bucket: "import.sort.bucket", team: "import.sort.team-space" };
+var LEARN = { series: "import.sort.series", catalog: "import.sort.catalog", facts: "import.sort.facts", bucket: "import.sort.bucket", team: "import.sort.team-space" };
 var DAY_MS = 864e5;
 var UNITS = [
   { family: "mass", unit: "kg", re: "kgs?|kilos?" },
@@ -2314,9 +1941,9 @@ var MONTH = "(?:january|february|march|april|may|june|july|august|september|octo
 var ANY_DATE = new RegExp(`\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|(?<!\\d)\\d{4}-\\d{2}(?!\\d)|(?<![\\d/])\\d{1,2}/\\d{1,2}(?:/\\d{2,4})?(?![\\d/])|(?<!\\d)\\d{1,2}\\.\\d{1,2}\\.\\d{2,4}(?!\\d)|\\b${MONTH} ?\\d{1,2}(?!\\d)|(?<!\\d)\\d{1,2}(?:st|nd|rd|th)? ${MONTH}`, "i");
 var dated = (b) => (b.header?.some((h) => /\bdate\b/i.test(h)) ?? false) || b.rows.some((r) => ANY_DATE.test(r.text));
 var cut = (text, index, length) => `${text.slice(0, index)} ${text.slice(index + length)}`;
-var HEADING3 = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+var HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 var LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
-var FENCE3 = /^\s{0,3}(```|~~~)/;
+var FENCE = /^\s{0,3}(```|~~~)/;
 var SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 var LINKISH = /\[\[|\]\(|https?:\/\/|\[REDACTED:/i;
 var cellsOf = (line) => {
@@ -2358,7 +1985,7 @@ function blocksOf(text, now) {
   const mk = (kind) => ({ kind, rows: [], header: null, headerLines: [], heading, headingLevel: level, ordered: false });
   while (i < lines.length) {
     const { n, s } = lines[i];
-    if (FENCE3.test(s)) {
+    if (FENCE.test(s)) {
       fenced = !fenced;
       i++;
       continue;
@@ -2367,7 +1994,7 @@ function blocksOf(text, now) {
       i++;
       continue;
     }
-    const h = HEADING3.exec(s);
+    const h = HEADING.exec(s);
     if (h) {
       heading = h[2].trim();
       level = h[1].length;
@@ -2394,7 +2021,7 @@ function blocksOf(text, now) {
     if (LIST_ITEM.test(s)) {
       const b2 = mk("list");
       b2.ordered = /^\s*\d+[.)]/.test(s);
-      while (i < lines.length && LIST_ITEM.test(lines[i].s) && !FENCE3.test(lines[i].s)) {
+      while (i < lines.length && LIST_ITEM.test(lines[i].s) && !FENCE.test(lines[i].s)) {
         b2.rows.push(row(lines[i].n, LIST_ITEM.exec(lines[i].s)[1], null));
         i++;
       }
@@ -2404,7 +2031,7 @@ function blocksOf(text, now) {
     const b = mk("lines");
     b.rows.push(row(n, s.trim(), null));
     i++;
-    while (i < lines.length && lines[i].s.trim() !== "" && !HEADING3.test(lines[i].s) && !LIST_ITEM.test(lines[i].s) && !lines[i].s.trim().startsWith("|") && !FENCE3.test(lines[i].s)) {
+    while (i < lines.length && lines[i].s.trim() !== "" && !HEADING.test(lines[i].s) && !LIST_ITEM.test(lines[i].s) && !lines[i].s.trim().startsWith("|") && !FENCE.test(lines[i].s)) {
       b.rows.push(row(lines[i].n, lines[i].s.trim(), null));
       i++;
     }
@@ -2794,7 +2421,7 @@ ${r.row.line}`);
     const hit = new Set(note.hitLines);
     const { blocks, title, headings } = blocksOf(note.text, now);
     const noteTitle = title || baseName(note.path);
-    const body = bodyLines2(note.text).filter((l) => l.s.trim() !== "" && !HEADING3.test(l.s) && !FENCE3.test(l.s));
+    const body = bodyLines2(note.text).filter((l) => l.s.trim() !== "" && !HEADING.test(l.s) && !FENCE.test(l.s));
     const items = body.filter((l) => LIST_ITEM.test(l.s));
     const boxes = items.filter((l) => /^\s*[-*+]\s+\[[ xX]\]/.test(l.s));
     if (items.length >= THRESHOLDS.checklists.items && items.length / Math.max(1, body.length) >= THRESHOLDS.checklists.listShare && boxes.length / items.length > THRESHOLDS.checklists.checkboxShare) {
@@ -3116,9 +2743,9 @@ ${l}`)));
     const answer = answerFor(id, "no");
     finds.push({ id, kind: "team", name: "checklists", rows: 0, notes: checklistNotes.length, daily: 0, dates: null, paths: checklistNotes.map((n) => n.path).sort(), answer, learn: LEARN.team, ...opts.team ? { destination: opts.team } : {} });
   }
-  const norm2 = (s) => s.toLowerCase().normalize("NFC").replace(/s$/, "");
-  const existing = new Set((opts.buckets ?? []).map(norm2));
-  const named = new Set((opts.bucketBy ?? []).map(norm2));
+  const norm3 = (s) => s.toLowerCase().normalize("NFC").replace(/s$/, "");
+  const existing = new Set((opts.buckets ?? []).map(norm3));
+  const named = new Set((opts.bucketBy ?? []).map(norm3));
   const byFolder = /* @__PURE__ */ new Map();
   const byTag = /* @__PURE__ */ new Map();
   for (const n of notes) {
@@ -3128,21 +2755,21 @@ ${l}`)));
   }
   const claimed = /* @__PURE__ */ new Set();
   const offer = (name, paths, via) => {
-    const id = `bucket-${short2(`bucket|${via}|${norm2(name)}`)}`;
+    const id = `bucket-${short2(`bucket|${via}|${norm3(name)}`)}`;
     const answer = answerFor(id, "yes");
     const set = new Set(paths);
     const fileCount = files.filter((f) => via === "folder" && f.path.startsWith(`${name}/`) || f.note !== null && set.has(f.note)).length;
     finds.push({ id, kind: "bucket", name, via, rows: 0, notes: paths.length, daily: 0, dates: null, files: fileCount, paths: paths.sort(), answer, learn: LEARN.bucket });
     for (const p of paths) claimed.add(p);
   };
-  for (const [name, paths] of [...byFolder].sort((a, b) => a[0] < b[0] ? -1 : 1)) if (existing.has(norm2(name)) || named.has(norm2(name))) offer(name, paths, "folder");
+  for (const [name, paths] of [...byFolder].sort((a, b) => a[0] < b[0] ? -1 : 1)) if (existing.has(norm3(name)) || named.has(norm3(name))) offer(name, paths, "folder");
   for (const [name, paths] of [...byTag].sort((a, b) => a[0] < b[0] ? -1 : 1)) {
-    if (!(existing.has(norm2(name)) || named.has(norm2(name)))) continue;
+    if (!(existing.has(norm3(name)) || named.has(norm3(name)))) continue;
     const rest = paths.filter((p) => !claimed.has(p));
-    if (rest.length >= THRESHOLDS.bucketTagNotes || named.has(norm2(name)) && rest.length > 0) offer(name, rest, "tag");
+    if (rest.length >= THRESHOLDS.bucketTagNotes || named.has(norm3(name)) && rest.length > 0) offer(name, rest, "tag");
   }
-  for (const id of Object.keys(answers)) if (!finds.some((f) => f.id === id)) throw new Error(`no sort find ${id} in this folder: use an id from the dry run`);
-  const order = { series: 0, catalog: 1, bucket: 2, team: 3 };
+  for (const id of Object.keys(answers)) if (!id.startsWith("facts-") && !finds.some((f) => f.id === id)) throw new Error(`no sort find ${id} in this folder: use an id from the dry run`);
+  const order = { series: 0, catalog: 1, facts: 2, bucket: 3, team: 4 };
   finds.sort((a, b) => order[a.kind] - order[b.kind] || b.rows - a.rows || (a.id < b.id ? -1 : 1));
   for (const list2 of spans.values()) list2.sort((a, b) => a.from - b.from);
   const names = /* @__PURE__ */ new Map();
@@ -3170,11 +2797,886 @@ function tagsOf(n) {
     if (v) out.add(v.split("/")[0]);
   }
   for (const l of bodyLines2(n.text)) {
-    if (HEADING3.test(l.s)) continue;
+    if (HEADING.test(l.s)) continue;
     for (const m of l.s.matchAll(/(?<![\w/&#])#([A-Za-z][\w-]*)/g)) out.add(m[1]);
   }
   return [...out];
 }
+
+// ../../packages/import/src/facts.ts
+var SUGGEST_CAP = { perCall: 50, perRun: 100 };
+var CONFIDENCE = { rule: 1, person: 1, model: 0.8 };
+var IDENTIFIERS = /* @__PURE__ */ new Set([
+  "vin",
+  "plate",
+  "serial_number",
+  "model_number",
+  "policy_number",
+  "member_number",
+  "account_number",
+  "routing_number",
+  "card_number",
+  "order_number",
+  "confirmation_number",
+  "passport_number",
+  "licence_number",
+  "health_card_number",
+  "sin"
+]);
+var THING_PROPERTIES = /* @__PURE__ */ new Set(["make", "model", "color", "insurance", "model_year", "odometer"]);
+var PERSON_PROPERTIES = /* @__PURE__ */ new Set(["eye_color", "hair_color", "height", "blood_type", "shoe_size", "clothing_size", "birthday"]);
+var FAMILIES = [
+  { catalog: "Vehicles", attributes: ["vin", "plate", "odometer"] },
+  { catalog: "Devices", attributes: ["serial_number", "model_number"] },
+  {
+    catalog: "IDs",
+    attributes: ["passport_number", "licence_number", "health_card_number", "sin"],
+    private: true,
+    noun: { passport_number: "passport", licence_number: "licence", health_card_number: "health card", sin: "SIN" }
+  },
+  {
+    catalog: "Accounts",
+    attributes: ["account_number", "routing_number", "card_number"],
+    private: true,
+    noun: { account_number: "account", routing_number: "account", card_number: "card" }
+  },
+  { catalog: "Policies", attributes: ["policy_number"] },
+  { catalog: "Memberships", attributes: ["member_number"] },
+  { catalog: "Orders", attributes: ["order_number", "confirmation_number"] }
+];
+var NOTE_KEYS = /^(title|aliases?|tags?|type|status|created|updated|modified|date|dates?|cssclass(es)?|publish|permalink|source|url|link|author|id|uid|category|categories|related|up|parent|kind|summary|description|banner|cover|icon|template|draft|lang|language)$/i;
+var GENERIC_TITLE = /^(cars?|vehicles?|devices?|insurance|policies|accounts?|ids?|documents?|cards?|notes?|info|information|details|misc|inbox|todo|home|index|readme|untitled)$/i;
+var MISSING2 = /^(?:|-|–|—|n\/?a|\?+|tbd|tba|unknown|none|x+|\*+|•+)$/i;
+var ME = /^(?:my|me|i|mine)$/i;
+var LEADING = /^(?:the|my|our|your|his|her|their)\s+/i;
+var NO_OWNER = /^(?:it|its|this|that|these|those|a|an|the|new|old|same|current|vehicle|car|truck|device|card|account|policy)$/i;
+var VIN_CHARS = /^[A-HJ-NPR-Z0-9]{17}$/;
+var VIN_VALUE = {
+  A: 1,
+  B: 2,
+  C: 3,
+  D: 4,
+  E: 5,
+  F: 6,
+  G: 7,
+  H: 8,
+  J: 1,
+  K: 2,
+  L: 3,
+  M: 4,
+  N: 5,
+  P: 7,
+  R: 9,
+  S: 2,
+  T: 3,
+  U: 4,
+  V: 5,
+  W: 6,
+  X: 7,
+  Y: 8,
+  Z: 9
+};
+var VIN_WEIGHT = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+function isVin(v) {
+  const s = v.toUpperCase();
+  if (!VIN_CHARS.test(s) || !/[A-Z]/.test(s) || !/\d/.test(s)) return false;
+  let sum = 0;
+  for (let i = 0; i < 17; i++) {
+    const c = s[i];
+    sum += (/\d/.test(c) ? Number(c) : VIN_VALUE[c]) * VIN_WEIGHT[i];
+  }
+  const check = sum % 11;
+  return s[8] === (check === 10 ? "X" : String(check));
+}
+function isCardNumber(v) {
+  if (!/^\d[\d -]{11,22}\d$/.test(v)) return false;
+  const d = v.replace(/[ -]/g, "");
+  if (d.length < 13 || d.length > 19) return false;
+  let sum = 0;
+  for (let i = 0; i < d.length; i++) {
+    let n = Number(d[d.length - 1 - i]);
+    if (i % 2 === 1) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+  }
+  return sum % 10 === 0;
+}
+function valueFor(attr, raw) {
+  const v = raw.replace(/^(\*\*|__|`)(.*)\1$/, "$2").replace(/\s+/g, " ").trim();
+  if (MISSING2.test(v) || v.length > 200 || LINKISH.test(v)) return null;
+  if (attr.id === "vin") {
+    const s = v.replace(/\s/g, "").toUpperCase();
+    return isVin(s) ? s : null;
+  }
+  if (attr.id === "card_number") return isCardNumber(v) ? v.replace(/[ -]/g, "") : null;
+  if (attr.valueType === "number") {
+    const m = /^(\d{1,3}(?:[ ,]\d{3})+|\d+(?:\.\d+)?)\s*(?:km|kms|kilometres|kilometers|mi|miles)?\.?$/i.exec(v);
+    if (!m) return null;
+    const n = Number(m[1].replace(/[ ,]/g, ""));
+    if (attr.id === "model_year" && !(Number.isInteger(n) && n >= 1886 && n <= 2100)) return null;
+    return n;
+  }
+  if (attr.valueType !== "text") return null;
+  return v.replace(/[.;,]$/, "");
+}
+var MASKED = new Set(FAMILIES.filter((f) => f.private).flatMap((f) => f.attributes));
+var shownValue = (attribute, v) => MASKED.has(attribute) ? `••••${String(v).slice(-4)}` : String(v);
+var short3 = (s) => sha256(s).slice(0, 8);
+var ownerKey = (s) => s.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+var maskIn = (text, raw) => raw.trim() ? text.split(raw.trim()).join("[value]") : text;
+function cleanOwner(raw) {
+  const o = raw.replace(/[*_`[\]]/g, "").replace(/[’']s$/i, "").replace(/[\s:,–—-]+$/, "").replace(LEADING, "").trim();
+  return NO_OWNER.test(o) ? "" : o;
+}
+function splitLabel(label2, vocab) {
+  const tokens = label2.replace(/[*_`]/g, "").trim().split(/\s+/).filter(Boolean);
+  for (let j = 0; j < tokens.length && j < 6; j++) {
+    const attr = vocab.byLabel(tokens.slice(j).join(" "), "thing");
+    if (attr) {
+      const before = tokens.slice(0, j).join(" ");
+      return { attr, owner: before ? before : null };
+    }
+  }
+  return null;
+}
+function pairOf(text) {
+  if (text.length > 120) return null;
+  const t = text.trim().replace(/^>\s*/, "").replace(/^(\*\*|__)(.+?)\1/, "$2 ");
+  const m = /^([^:|]{1,60}?)\s*::?\s+(\S.*)$/.exec(t);
+  if (!m || /https?$/i.test(m[1].trim())) return null;
+  return { label: m[1].trim(), value: m[2].trim() };
+}
+var VIN_IN_TEXT = /(?<![A-Za-z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])/g;
+var NAME = String.raw`[A-Z0-9][\w-]*(?:\s+[A-Z0-9][\w-]*){0,2}`;
+var VIN_WORD = String.raw`(?:VIN|Vin|vin)(?:\s+[Nn]umber)?`;
+var OWNER_BEFORE_VIN = new RegExp(String.raw`(${NAME})(?:[’']s)?\s+${VIN_WORD}(?:\s+is)?\s*[:\-–—]?\s*$`);
+var VIN_FOR_OWNER = new RegExp(String.raw`\b${VIN_WORD}\s+(?:for|of)\s+(?:the\s+|my\s+|our\s+)?(${NAME})\s*(?:is\s*)?[:\-–—]?\s*$`);
+function frontmatterLines(text) {
+  const out = /* @__PURE__ */ new Map();
+  const lines = text.split(/\r?\n/);
+  if (!/^---\s*$/.test(lines[0] ?? "")) return out;
+  for (let i = 1; i < lines.length; i++) {
+    if (/^---\s*$/.test(lines[i])) break;
+    const m = /^([^\s:#][^:]*):/.exec(lines[i]);
+    if (m) out.set(m[1].trim(), i + 1);
+  }
+  return out;
+}
+var titleOf = (path, h1) => (h1 || path.slice(path.lastIndexOf("/") + 1).replace(/\.(md|markdown)$/i, "")).trim();
+var thingTitle = (title) => title.length > 0 && title.split(/\s+/).length <= 6 && !/^\d{4}-\d{2}(-\d{2})?/.test(title) && !GENERIC_TITLE.test(title);
+function candidatesOf(n, vocab, now, taken) {
+  const hit = new Set(n.hitLines);
+  const { blocks, title: h1, headings } = blocksOf(n.text, now);
+  const title = titleOf(n.path, h1);
+  const out = [];
+  const textLines = n.text.split(/\r?\n/);
+  const above = (line) => headings.filter((h) => h.line < line);
+  const context = (line) => {
+    const hs = above(line);
+    const sub = [...hs].reverse().find((h) => h.level >= 2);
+    return { underHeading: sub ? sub.text : null, headings: hs.slice(-3).map((h) => h.text) };
+  };
+  const push = (c) => {
+    if (hit.has(c.line) || taken.has(c.line)) return;
+    out.push({ ...c, path: n.path, title, text: (textLines[c.line - 1] ?? "").trim(), ...context(c.line) });
+  };
+  const pair = (line, label2, raw, declaredTable) => {
+    const split = splitLabel(label2, vocab);
+    if (split) {
+      const value = valueFor(split.attr, raw);
+      if (value !== null) push({ line, attr: split.attr, label: label2, value, raw, owner: split.owner, declared: true });
+      return;
+    }
+    const card = /^(.*?)\s*\b(?:credit |debit )?card$/i.exec(label2.replace(/[*_`]/g, "").trim());
+    const cardAttr = card ? vocab.byLabel("card number", "thing") : void 0;
+    const cardValue = cardAttr ? valueFor(cardAttr, raw) : null;
+    if (cardAttr && cardValue !== null) {
+      push({ line, attr: cardAttr, label: label2, value: cardValue, raw, owner: card[1] || null, declared: true });
+      return;
+    }
+    if (declaredTable && label2.split(/\s+/).length <= 4 && label2.length <= 60 && /^[\p{L}][\p{L}\p{N} '’-]*$/u.test(label2)) {
+      const v = raw.replace(/\s+/g, " ").trim();
+      if (!MISSING2.test(v) && v.length <= 200 && !LINKISH.test(v)) push({ line, attr: null, label: label2, value: v, raw, owner: null, declared: true });
+    }
+  };
+  const fmLines = frontmatterLines(n.text);
+  for (const [key, raw] of Object.entries(n.fm)) {
+    if (typeof raw !== "string" || NOTE_KEYS.test(key)) continue;
+    const line = fmLines.get(key);
+    if (!line) continue;
+    const label2 = key.replace(/[_-]+/g, " ").trim();
+    const attr = vocab.byLabel(label2, "thing");
+    if (attr) {
+      const value = valueFor(attr, raw);
+      if (value !== null) push({ line, attr, label: label2, value, raw, owner: null, declared: true });
+    } else if (label2.split(/\s+/).length <= 4 && label2.length <= 60) {
+      const v = raw.trim();
+      if (!MISSING2.test(v) && v.length <= 200 && !LINKISH.test(v)) push({ line, attr: null, label: label2, value: v, raw, owner: null, declared: true });
+    }
+  }
+  for (const b of blocks) {
+    if (b.kind === "table") tableCandidates(b, vocab, pair, push);
+    else for (const r of b.rows) {
+      const p = pairOf(r.text);
+      if (p) pair(r.line, p.label, p.value, false);
+    }
+    for (const r of b.rows) {
+      for (const m of r.text.matchAll(VIN_IN_TEXT)) {
+        const vin = m[0].toUpperCase();
+        if (!isVin(vin) || out.some((c) => c.line === r.line && c.value === vin)) continue;
+        const before = r.text.slice(0, m.index);
+        const owner = OWNER_BEFORE_VIN.exec(before)?.[1] ?? VIN_FOR_OWNER.exec(before)?.[1] ?? null;
+        push({ line: r.line, attr: vocab.byLabel("vin", "thing") ?? { id: "vin", cardinality: "one", valueType: "text" }, label: "vin", value: vin, raw: m[0], owner, declared: false });
+      }
+    }
+  }
+  return out;
+}
+function tableCandidates(b, vocab, pair, push) {
+  const header = b.header ?? [];
+  const cols = header.map((h, i) => i === 0 ? null : vocab.byLabel(h, "thing") ?? null);
+  if (!cols.some((a) => a && IDENTIFIERS.has(a.id))) {
+    if (header.length !== 2) return;
+    if (splitLabel(header[0], vocab)) pair(b.headerLines[0], header[0], header[1], false);
+    for (const r of b.rows) if (r.cells && r.cells.length >= 2) pair(r.line, r.cells[0], r.cells[1], true);
+    return;
+  }
+  for (const r of b.rows) {
+    const owner = cleanOwner(r.cells?.[0] ?? "");
+    if (!owner || LINKISH.test(owner)) continue;
+    cols.forEach((attr, i) => {
+      if (!attr) return;
+      const value = valueFor(attr, r.cells?.[i] ?? "");
+      if (value !== null) push({ line: r.line, attr, label: header[i], value, raw: r.cells?.[i] ?? "", owner, declared: true });
+    });
+  }
+}
+function detectFacts(notes, opts) {
+  const answers = opts.answers ?? {};
+  const findId = `facts-${sha256("facts").slice(0, 6)}`;
+  const all = [];
+  for (const n of notes) {
+    if (n.group !== "notes" || !n.whole || saysSource(n)) continue;
+    const taken = /* @__PURE__ */ new Set();
+    for (const s of opts.taken?.get(n.path) ?? []) for (let l = s.from; l <= s.to; l++) taken.add(l);
+    for (const c of candidatesOf(n, opts.vocab, opts.now, taken)) {
+      const key = c.attr ? c.attr.id : `custom:${c.label.toLowerCase()}`;
+      all.push({ ...c, id: `fa-${short3(`${c.path}\0${key}\0${String(c.value).toLowerCase()}`)}` });
+    }
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const cands = all.filter((c) => seen.has(c.id) ? false : (seen.add(c.id), true));
+  const settled = cands.map((c) => {
+    const a = answers[c.id];
+    if (a?.by === "person") return a.owner === null ? { c, owner: null, by: "person", status: "no" } : { c, owner: cleanOwner(a.owner), by: "person", status: "yes" };
+    const ruled = (c.owner !== null ? cleanOwner(c.owner) : "") || (c.declared && !c.underHeading && thingTitle(c.title) ? c.title : "");
+    if (ruled) return { c, owner: ruled, by: "rule", status: "yes" };
+    if (a?.by === "model" && a.owner) return { c, owner: cleanOwner(a.owner), by: "model", ...a.prompt ? { prompt: a.prompt } : {}, status: "yes" };
+    return { c, owner: null, by: null, status: "open" };
+  });
+  for (const s of settled) {
+    if (s.status !== "yes") continue;
+    if (ME.test(s.owner ?? "") || s.c.attr && PERSON_PROPERTIES.has(s.c.attr.id)) s.status = "person";
+  }
+  for (const s of settled) if (s.status === "open" && s.c.attr && PERSON_PROPERTIES.has(s.c.attr.id)) s.status = "person";
+  const usable = settled.filter((s) => !s.c.attr || IDENTIFIERS.has(s.c.attr.id) || THING_PROPERTIES.has(s.c.attr.id) || PERSON_PROPERTIES.has(s.c.attr.id));
+  const anchored = new Set(usable.filter((s) => s.status === "yes" && s.c.attr && IDENTIFIERS.has(s.c.attr.id)).map((s) => ownerKey(s.owner)));
+  const kept = usable.filter((s) => s.status !== "yes" || anchored.has(ownerKey(s.owner)) || s.c.attr && IDENTIFIERS.has(s.c.attr.id));
+  const facts = kept.filter((s) => s.status !== "open" || s.c.attr && IDENTIFIERS.has(s.c.attr.id));
+  const attrKey = (s) => s.c.attr ? s.c.attr.id : s.c.label.toLowerCase();
+  const byOwnerAttr = /* @__PURE__ */ new Map();
+  const byValue = /* @__PURE__ */ new Map();
+  for (const s of facts) {
+    if (s.status !== "yes") continue;
+    const one = !s.c.attr || s.c.attr.cardinality === "one";
+    const k = `${ownerKey(s.owner)}\0${attrKey(s)}`;
+    if (one) byOwnerAttr.set(k, (byOwnerAttr.get(k) ?? /* @__PURE__ */ new Set()).add(String(s.c.value).toLowerCase()));
+    if (s.c.attr && IDENTIFIERS.has(s.c.attr.id)) {
+      const vk = `${attrKey(s)}\0${String(s.c.value).toLowerCase()}`;
+      byValue.set(vk, (byValue.get(vk) ?? /* @__PURE__ */ new Set()).add(ownerKey(s.owner)));
+    }
+  }
+  for (const s of facts) {
+    if (s.status !== "yes") continue;
+    const k = `${ownerKey(s.owner)}\0${attrKey(s)}`;
+    const vk = `${attrKey(s)}\0${String(s.c.value).toLowerCase()}`;
+    if ((byOwnerAttr.get(k)?.size ?? 0) > 1 || (byValue.get(vk)?.size ?? 0) > 1) s.status = "conflict";
+  }
+  const attrsOf = /* @__PURE__ */ new Map();
+  for (const s of facts) if (s.status === "yes" && s.c.attr) attrsOf.set(ownerKey(s.owner), (attrsOf.get(ownerKey(s.owner)) ?? /* @__PURE__ */ new Set()).add(s.c.attr.id));
+  const familyOf = (owner) => {
+    const has = attrsOf.get(ownerKey(owner)) ?? /* @__PURE__ */ new Set();
+    return FAMILIES.find((f) => f.attributes.some((a) => has.has(a))) ?? null;
+  };
+  const thingName = (owner, fam) => {
+    if (!fam?.noun) return owner;
+    const has = [...attrsOf.get(ownerKey(owner)) ?? []].filter((a) => fam.noun[a]);
+    const noun = fam.noun[has[0] ?? ""] ?? "";
+    return noun && !ownerKey(owner).includes(noun.toLowerCase()) ? `${owner} ${noun}` : owner;
+  };
+  const answer = opts.answer ?? "yes";
+  const lines = [];
+  const items = [];
+  const open2 = [];
+  const itemSeen = /* @__PURE__ */ new Set();
+  for (const s of facts) {
+    const fam = s.owner ? familyOf(s.owner) : null;
+    const status = answer === "no" && (s.status === "yes" || s.status === "open") ? "no" : s.status;
+    const attribute = s.c.attr ? s.c.attr.id : s.c.label;
+    const name = s.owner && status === "yes" ? thingName(s.owner, fam) : s.owner;
+    lines.push({
+      id: s.c.id,
+      path: s.c.path,
+      line: s.c.line,
+      owner: name,
+      attribute,
+      shown: shownValue(attribute, s.c.value),
+      by: s.by,
+      catalog: status === "yes" && fam ? fam.catalog : null,
+      status
+    });
+    if (status === "open") open2.push({ id: s.c.id, path: s.c.path, line: s.c.line, text: maskIn(s.c.text, s.c.raw), headings: s.c.headings, title: s.c.title, attribute });
+    if (status !== "yes" || !fam || !name) continue;
+    const k = `${ownerKey(name)}\0${attribute}\0${s.c.path}`;
+    if (itemSeen.has(k)) continue;
+    itemSeen.add(k);
+    items.push({
+      id: s.c.id,
+      path: s.c.path,
+      line: s.c.line,
+      owner: name,
+      key: attribute,
+      value: s.c.value,
+      by: s.by,
+      ...s.prompt ? { prompt: s.prompt } : {},
+      confidence: CONFIDENCE[s.by],
+      catalog: fam.catalog,
+      private: fam.private === true
+    });
+  }
+  lines.sort((a, b) => a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1);
+  const notSorted = [];
+  const count3 = (st) => lines.filter((l) => l.status === st).length;
+  if (count3("conflict")) notSorted.push({ kind: "facts", reason: "conflict", blocks: count3("conflict") });
+  if (count3("person")) notSorted.push({ kind: "facts", reason: "person", blocks: count3("person") });
+  const listed = lines.filter((l) => l.status === "yes" || l.status === "open" || l.status === "no");
+  if (!listed.length) return { find: null, lines, items, open: open2, notSorted };
+  const things = new Set(listed.filter((l) => l.owner).map((l) => ownerKey(l.owner)));
+  const first2 = items[0] ?? null;
+  const find = {
+    id: findId,
+    kind: "facts",
+    name: "facts",
+    rows: answer === "no" ? listed.length : items.length,
+    notes: new Set(listed.map((l) => l.path)).size,
+    daily: 0,
+    dates: null,
+    things: things.size,
+    open: open2.length,
+    ...first2 ? { example: `${first2.owner}’s ${first2.key.replace(/_/g, " ").replace(/^(vin|sin)$/, (m) => m.toUpperCase())}` } : {},
+    paths: [...new Set(listed.map((l) => l.path))].sort(),
+    answer,
+    learn: "import.sort.facts"
+  };
+  return { find, lines, items, open: open2, notSorted };
+}
+function checkSuggestion(f, s, prompt) {
+  if (typeof s.owner !== "string" || /\[value\]/i.test(s.owner)) return null;
+  const owner = cleanOwner(s.owner);
+  if (!owner || owner.length > 120) return null;
+  const where = [f.text.replace(/\[value\]/gi, " "), ...f.headings, f.title].join("\n").toLowerCase();
+  if (!ME.test(owner) && !where.includes(owner.toLowerCase())) return null;
+  return { owner: ME.test(owner) ? "me" : owner, by: "model", prompt };
+}
+
+// ../../packages/import/src/split.ts
+var SECTION_MAX = 2400;
+var TABLE_ROWS_MAX = 40;
+var lineList = (text) => text.split("\n").map((l) => l.endsWith("\r") ? l.slice(0, -1) : l);
+function frontmatter(lines) {
+  if (lines[0]?.trim() !== "---") return { fm: {}, bodyStart: 0 };
+  let end = -1;
+  for (let i = 1; i < lines.length; i++)
+    if (lines[i].trim() === "---") {
+      end = i;
+      break;
+    }
+  if (end < 0) return { fm: {}, bodyStart: 0 };
+  const fm = {};
+  let listKey = null;
+  for (const l of lines.slice(1, end)) {
+    const item = /^\s+-\s+(.*)$/.exec(l) ?? /^-\s+(.*)$/.exec(l);
+    if (item && listKey) {
+      const v = unquote(item[1]);
+      const cur = fm[listKey];
+      fm[listKey] = Array.isArray(cur) ? [...cur, v] : [v];
+      continue;
+    }
+    const m = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(l);
+    if (!m) continue;
+    const [, key, raw] = m;
+    if (raw.trim() === "") {
+      listKey = key;
+      fm[key] = [];
+    } else {
+      listKey = null;
+      const inline = /^\[(.*)\]$/.exec(raw.trim());
+      fm[key] = inline ? inline[1].split(",").map((x) => unquote(x)).filter((x) => x.length > 0) : unquote(raw);
+    }
+  }
+  return { fm, bodyStart: end + 1 };
+}
+var unquote = (v) => v.trim().replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+var isTable = (l) => /^\|.*\|\s*$/.test(l);
+var isSep = (l) => /^\|(\s*:?-+:?\s*\|)+\s*$/.test(l);
+var HEADING2 = /^(#{1,6})\s+(.*)$/;
+var FENCE2 = /^\s*(```|~~~)/;
+function sectionsOf(lines, bodyStart, opts = {}) {
+  const maxChars = opts.maxChars ?? SECTION_MAX;
+  const maxRows = opts.maxRows ?? TABLE_ROWS_MAX;
+  const out = [];
+  const stack = [];
+  let cur = null;
+  let fenced = false;
+  const flush = () => {
+    if (!cur) return;
+    const body = cur.idx.filter((i) => lines[i].trim() !== "");
+    if (body.length && !(body.length === 1 && HEADING2.test(lines[body[0]]))) out.push(...splitLong(cur, lines, maxChars, maxRows));
+    cur = null;
+  };
+  for (let i = bodyStart; i < lines.length; i++) {
+    const l = lines[i];
+    if (FENCE2.test(l)) fenced = !fenced;
+    const m = fenced ? null : HEADING2.exec(l);
+    if (m) {
+      flush();
+      const level = m[1].length;
+      while (stack.length && stack.at(-1).level >= level) stack.pop();
+      stack.push({ level, text: m[2].trim() });
+      cur = { headingPath: stack.map((s) => s.text), idx: [i] };
+    } else {
+      cur ??= { headingPath: [], idx: [] };
+      cur.idx.push(i);
+    }
+  }
+  flush();
+  return out.map((s, ord) => ({ ...s, ord }));
+}
+function splitLong(cur, lines, maxChars, maxRows) {
+  const parts = [];
+  let buf = [];
+  let header = null;
+  let partHeader = null;
+  let rows = 0;
+  const len = () => buf.reduce((n, i) => n + lines[i].length + 1, 0);
+  const emit = () => {
+    const real = buf.filter((i) => lines[i].trim() !== "");
+    if (real.length) {
+      const text = [...partHeader && !real.includes(partHeader[0]) ? partHeader.map((i) => lines[i]) : [], ...buf.map((i) => lines[i])].join("\n").trim();
+      parts.push({ headingPath: cur.headingPath, lineStart: real[0] + 1, lineEnd: real.at(-1) + 1, text });
+    }
+    buf = [];
+    partHeader = null;
+    rows = 0;
+  };
+  for (let k = 0; k < cur.idx.length; k++) {
+    const i = cur.idx[k];
+    const l = lines[i];
+    const next = cur.idx[k + 1];
+    if (isTable(l) && next !== void 0 && isSep(lines[next]) && !isTable(lines[i - 1] ?? "")) header = [i, next];
+    if (!isTable(l)) header = header && isTable(lines[i - 1] ?? "") && l.trim() === "" ? null : header;
+    const inRows = header !== null && isTable(l) && !header.includes(i);
+    if (inRows) rows++;
+    const tooLong = len() + l.length > maxChars || inRows && rows > maxRows;
+    const boundary = !(header && header.includes(i));
+    if (tooLong && boundary && buf.some((j) => lines[j].trim() !== "")) {
+      emit();
+      if (inRows) rows++;
+    }
+    if (inRows && !partHeader) partHeader = header;
+    buf.push(i);
+  }
+  emit();
+  return parts;
+}
+var linkName = (target2) => (target2.split("/").at(-1) ?? target2).replace(/\.md$/i, "").trim().toLowerCase();
+function linksOf(lines, bodyStart) {
+  const out = [];
+  let fenced = false;
+  for (let i = bodyStart; i < lines.length; i++) {
+    const l = lines[i];
+    if (FENCE2.test(l)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    for (const m of l.matchAll(/(!?)\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/g)) {
+      const target2 = m[2].trim();
+      if (target2) out.push({ ord: out.length, kind: m[1] ? "embed" : "wikilink", target: target2, name: linkName(target2), line: i + 1 });
+    }
+    for (const m of l.matchAll(/(?<!!)\[[^\]\n]*\]\(([^)\s]+\.[A-Za-z0-9]{1,8})(?:#[^)\s]*)?\)/g)) {
+      const href = m[1];
+      if (/^[a-z][a-z0-9+.-]*:/i.test(href)) continue;
+      let target2 = href;
+      try {
+        target2 = decodeURIComponent(href);
+      } catch {
+      }
+      out.push({ ord: out.length, kind: "markdown", target: target2, name: linkName(target2), line: i + 1 });
+    }
+  }
+  return out;
+}
+function pointersOf(fm, firstOrd) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const v of Object.values(fm).flat()) {
+    const t = String(v).replace(/^\[\[|\]\]$/g, "").split("|")[0].trim();
+    if (!t || t.length > 300 || t.includes("://") || /\.md$/i.test(t) || !/\.[a-z][a-z0-9]{1,4}$/i.test(t)) continue;
+    const name = linkName(t);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({ ord: firstOrd + out.length, kind: "wikilink", target: t, name, line: 0 });
+  }
+  return out;
+}
+var first = (v) => (Array.isArray(v) ? v[0] : v)?.trim() || void 0;
+function titleOf2(fm, lines, bodyStart, path) {
+  const t = first(fm.title);
+  if (t) return t;
+  let fenced = false;
+  for (let i = bodyStart; i < lines.length; i++) {
+    if (FENCE2.test(lines[i])) fenced = !fenced;
+    const m = fenced ? null : /^#\s+(.*)$/.exec(lines[i]);
+    if (m?.[1]?.trim()) return m[1].trim();
+  }
+  return (path.split("/").at(-1) ?? path).replace(/\.md$/i, "") || path;
+}
+function splitDoc(text, path, opts = {}) {
+  const lines = lineList(text);
+  const { fm, bodyStart } = frontmatter(lines);
+  const links = linksOf(lines, bodyStart);
+  return {
+    frontmatter: fm,
+    title: titleOf2(fm, lines, bodyStart, path),
+    sections: sectionsOf(lines, bodyStart, opts),
+    links: [...links, ...pointersOf(fm, links.length)],
+    lines: lines.length
+  };
+}
+
+// ../../packages/import/src/oversize.ts
+var FENCE3 = /^\s{0,3}(```|~~~)/;
+var HEADING3 = /^(#{1,6})\s+\S/;
+function levels(lines) {
+  let fenced = false;
+  return lines.map((l) => {
+    if (FENCE3.test(l)) {
+      fenced = !fenced;
+      return 0;
+    }
+    if (fenced) return 0;
+    const m = HEADING3.exec(l);
+    return m ? m[1].length : 0;
+  });
+}
+var size = (lines) => lines.reduce((a, l) => a + l.length + 1, 0);
+function cutAtHeadings(lines, level) {
+  const lv = levels(lines);
+  const pieces2 = [];
+  let cur = [];
+  lines.forEach((l, i) => {
+    if (lv[i] > 0 && lv[i] <= level && cur.length) {
+      pieces2.push(cur);
+      cur = [];
+    }
+    cur.push(l);
+  });
+  if (cur.length) pieces2.push(cur);
+  return pieces2;
+}
+function cutAtParagraphs(lines) {
+  let fenced = false;
+  const pieces2 = [];
+  let cur = [];
+  for (const l of lines) {
+    if (FENCE3.test(l)) fenced = !fenced;
+    cur.push(l);
+    if (!fenced && l.trim() === "" && cur.some((x) => x.trim() !== "")) {
+      pieces2.push(cur);
+      cur = [];
+    }
+  }
+  if (cur.length) pieces2.push(cur);
+  return pieces2;
+}
+function cutLine(line, max) {
+  const out = [];
+  let rest = line;
+  while (rest.length > max) {
+    let at = rest.lastIndexOf(" ", max);
+    if (at < max / 2) at = max;
+    out.push(rest.slice(0, at));
+    rest = rest.slice(at).replace(/^ /, "");
+  }
+  out.push(rest);
+  return out;
+}
+function pieces(lines, max, cap, path, level = 1) {
+  const ok = (ls) => size(ls) <= max && splitDoc(ls.join("\n"), path).sections.length <= cap;
+  if (ok(lines)) return [lines];
+  if (level <= 6) {
+    const cut2 = cutAtHeadings(lines, level);
+    if (cut2.length > 1) return cut2.flatMap((p) => pieces(p, max, cap, path, level + 1));
+    return pieces(lines, max, cap, path, level + 1);
+  }
+  const paras = cutAtParagraphs(lines);
+  if (paras.length > 1) return paras.flatMap((p) => ok(p) ? [p] : cutLines(p, max));
+  return cutLines(lines, max);
+}
+function cutLines(lines, max) {
+  const out = [];
+  let cur = [];
+  const flush = () => {
+    if (cur.length) out.push(cur);
+    cur = [];
+  };
+  for (const l of lines) {
+    if (l.length + 1 > max) {
+      flush();
+      for (const w of cutLine(l, max - 1)) out.push([w]);
+    } else {
+      if (size(cur) + l.length + 1 > max) flush();
+      cur.push(l);
+    }
+  }
+  flush();
+  return out;
+}
+function fmWith(fmLines, title) {
+  const body = fmLines.length ? fmLines.slice(1, -1).filter((l) => !/^title\s*:/i.test(l)) : [];
+  return ["---", `title: ${JSON.stringify(title)}`, ...body, "---"];
+}
+var lineList2 = (text) => text.split("\n").map((l) => l.endsWith("\r") ? l.slice(0, -1) : l);
+function fits(text, path, { maxChars, maxSections }) {
+  return text.length <= maxChars && splitDoc(text, path).sections.length <= maxSections;
+}
+function splitOversize(text, path, { maxChars, maxSections }) {
+  if (fits(text, path, { maxChars, maxSections })) return null;
+  const lines = lineList2(text);
+  const { bodyStart } = frontmatter(lines);
+  const fmLines = lines.slice(0, bodyStart);
+  const body = lines.slice(bodyStart);
+  const baseTitle = splitDoc(text, path).title;
+  const stem2 = path.replace(/\.md$/i, "");
+  const fmChars = size(fmWith(fmLines, `${baseTitle} (part 99 of 99)`)) + 2;
+  for (let budget = maxChars - fmChars - 200, share = 1; budget > 500; budget = Math.floor(budget * 0.85), share *= 0.85) {
+    const packed = [];
+    let cur = [];
+    let curSections = 0;
+    for (const p of pieces(body, budget, Math.max(1, Math.floor(maxSections * share)), path)) {
+      const n = Math.max(1, splitDoc(p.join("\n"), path).sections.length);
+      if (cur.length && (size(cur) + size(p) > budget || curSections + n > maxSections * share)) {
+        packed.push(cur);
+        cur = [];
+        curSections = 0;
+      }
+      cur.push(...p);
+      curSections += n;
+    }
+    if (cur.length) packed.push(cur);
+    const of = packed.length;
+    const parts = packed.map((p, i) => {
+      const title = `${baseTitle} (part ${i + 1} of ${of})`;
+      return {
+        path: i === 0 ? path : `${stem2} (part ${i + 1} of ${of}).md`,
+        text: `${fmWith(fmLines, title).join("\n")}
+${p.join("\n")}`,
+        part: i + 1,
+        of
+      };
+    });
+    if (parts.every((x) => fits(x.text, x.path, { maxChars, maxSections }))) return parts;
+  }
+  throw new Error(`could not split ${path} into parts under the limits`);
+}
+
+// ../../packages/import/src/secrets.ts
+function labelBefore(prefix) {
+  const m = /([A-Za-z_][\w.-]{0,40})["']?\s*[:=]\s*["']?[^\s"'&?]*$/.exec(prefix);
+  return m ? m[1].toLowerCase() : "";
+}
+var maskValue = (v) => v.length <= 6 ? "•".repeat(Math.max(3, v.length)) : `${v.slice(0, 2)}${"•".repeat(6)}`;
+var lineStarts = (text) => {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  return starts;
+};
+function hitsOf(find, text, path) {
+  const found = find(text);
+  if (!found.length) return [];
+  const starts = lineStarts(text);
+  const lineOf = (pos) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = lo + hi + 1 >> 1;
+      if (starts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const fmEnd = (() => {
+    if (!/^---\r?\n/.test(text)) return -1;
+    const m = /\n---\s*(\r?\n|$)/.exec(text.slice(3));
+    return m ? lineOf(3 + m.index + 1) : -1;
+  })();
+  const byLine = /* @__PURE__ */ new Map();
+  for (const f of found) {
+    const li = lineOf(f.start);
+    byLine.set(li, [...byLine.get(li) ?? [], f]);
+  }
+  return found.map((f) => {
+    const li = lineOf(f.start);
+    const ls = starts[li];
+    const le = li + 1 < starts.length ? starts[li + 1] - 1 : text.length;
+    const value = text.slice(f.start, f.end);
+    let line = "";
+    let at = ls;
+    let col = 0;
+    for (const o of byLine.get(li)) {
+      line += text.slice(at, o.start);
+      if (o === f) col = line.length;
+      line += maskValue(text.slice(o.start, o.end));
+      at = o.end;
+    }
+    line += text.slice(at, le);
+    const shown = maskValue(value);
+    const a = Math.max(0, col - 24);
+    const b = Math.min(line.length, col + shown.length + 12);
+    const hash = sha256(value);
+    return {
+      path,
+      type: f.type,
+      label: labelBefore(text.slice(ls, f.start)),
+      line: li + 1,
+      inFrontmatter: fmEnd >= 0 && li <= fmEnd,
+      start: f.start,
+      end: f.end,
+      hash,
+      key: sha256(`${hash}\0${path}\0${f.type}`),
+      preview: `${a > 0 ? "…" : ""}${line.slice(a, b).trim()}${b < line.length ? "…" : ""}`.replace(/\s+/g, " ")
+    };
+  });
+}
+var hitId = (h) => `h-${h.key.slice(0, 8)}`;
+var groupKey = (h) => `${h.type}|${h.label}`;
+var groupId = (h) => `g-${sha256(groupKey(h)).slice(0, 8)}`;
+function groupHits(hits, decide2, { samples = 3 } = {}) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const h of hits) {
+    const id = groupId(h);
+    if (!groups.has(id)) groups.set(id, { id, type: h.type, label: h.label, count: 0, notes: /* @__PURE__ */ new Set(), decided: { keep: 0, remove: 0, undecided: 0 }, samples: [] });
+    const g = groups.get(id);
+    g.count++;
+    g.notes.add(h.path);
+    g.decided[decide2(h) ?? "undecided"]++;
+    if (g.samples.length < samples && !g.samples.some((s) => s.path === h.path)) g.samples.push(h);
+  }
+  return [...groups.values()].map((g) => ({ ...g, notes: g.notes.size })).sort((a, b) => b.count - a.count || (a.id < b.id ? -1 : 1));
+}
+function decide(review, hits, { keep = [], remove = [] }) {
+  let n = 0;
+  const apply = (ids, value) => {
+    for (const id of ids) {
+      const hit = hits.filter((h) => id === groupId(h) || id === hitId(h));
+      if (!hit.length) throw new Error(`no secret hit or group ${id} in this folder: use an id from the dry run`);
+      for (const h of hit) {
+        review.decisions[h.key] = value;
+        n++;
+      }
+    }
+  };
+  apply(keep, "keep");
+  apply(remove, "remove");
+  return n;
+}
+
+// ../../packages/import/src/passwords.ts
+var PW_WORD = String.raw`(?:password|passwd|passcode|passphrase|pwd|pw|pin(?:[ _-]?(?:code|number))?)`;
+var KEYED = String.raw`(?:wi[ _-]?fi|wireless|wlan|network|wpa2?|wep|security)[ _-]*(?:key|pass|pw)`;
+var LABEL = String.raw`(?:(?:[\p{L}\p{N}]+[ _-]+){0,2}${PW_WORD}|${KEYED})`;
+var ON_A_LINE = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])${LABEL}(?:\*\*|__)?\s*(?:[:=]|\s[-–—]\s|\sis\s)\s*(?:\*\*|__)?\s*(?<value>[^|\n]*[^|\s*_])`,
+  "giud"
+);
+var A_LABEL = new RegExp(String.raw`^(?:\*\*|__)?${LABEL}(?:\*\*|__)?:?$`, "iu");
+var SEPARATOR2 = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+var COLUMN_WORD = /^(?:value|values|notes?|details?|comments?|description|info|where|what|which|site|service|account|user(?:name)?|login|e-?mail|network|device|room|location|type|kind|name|date|updated|changed)$/i;
+var NOT_A_VALUE = /^(?:-|–|—|n\/?a|none|no|tbd|\?+|\*+|•+|x+|\[redacted:[^\]]*\]|see .*|in (?:my |the )?(?:password|secrets?) manager.*)$/i;
+function cellSpans(line) {
+  const out = [];
+  let at = line.indexOf("|");
+  if (at < 0) return out;
+  while (at < line.length) {
+    const next = line.indexOf("|", at + 1);
+    const stop = next < 0 ? line.length : next;
+    const raw = line.slice(at + 1, stop);
+    const lead = raw.length - raw.trimStart().length;
+    const text = raw.trim();
+    if (next < 0 && text === "") break;
+    out.push({ text, start: at + 1 + lead, end: at + 1 + lead + text.length });
+    if (next < 0) break;
+    at = next;
+  }
+  return out;
+}
+function passwordFindings(text) {
+  const out = [];
+  const lines = text.split("\n");
+  let offset = 0;
+  let pwColumns = null;
+  const add = (start, value) => {
+    const v = value.replace(/^(\*\*|__|`|"|')(.*)\1$/, "$2").trim();
+    if (!v || NOT_A_VALUE.test(v)) return;
+    out.push({ type: "password", start, end: start + value.length });
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, "");
+    const isRow = line.trim().startsWith("|");
+    if (isRow && i + 1 < lines.length && SEPARATOR2.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+      const cells = cellSpans(line);
+      const cols = cells.map((c, n) => A_LABEL.test(c.text) ? n : -1).filter((n) => n >= 0);
+      pwColumns = cols.length ? cols : null;
+      if (cells.length === 2 && A_LABEL.test(cells[0].text) && !A_LABEL.test(cells[1].text) && !COLUMN_WORD.test(cells[1].text)) {
+        add(offset + cells[1].start, cells[1].text);
+        pwColumns = null;
+      }
+    } else if (isRow && !SEPARATOR2.test(line)) {
+      const cells = cellSpans(line);
+      for (const n of pwColumns ?? []) if (cells[n]) add(offset + cells[n].start, cells[n].text);
+      for (let n = 0; n + 1 < cells.length; n++) if (A_LABEL.test(cells[n].text)) add(offset + cells[n + 1].start, cells[n + 1].text);
+    } else if (!isRow) {
+      pwColumns = null;
+      for (const m of line.matchAll(ON_A_LINE)) {
+        const [s] = m.indices.groups.value;
+        add(offset + s, m.groups.value);
+      }
+    }
+    offset += lines[i].length + 1;
+  }
+  return out;
+}
+function withPasswords(find) {
+  return (text) => {
+    const found = find(text);
+    const extra = passwordFindings(text).filter((p) => !found.some((f) => f.start < p.end && p.start < f.end));
+    return [...found, ...extra].sort((a, b) => a.start - b.start);
+  };
+}
+var isPasswordHit = (h) => h.type === "password" || /pass|pwd|^pin/i.test(h.label ?? "");
 
 // ../../packages/import/src/folder.ts
 var DOC_MAX_CHARS = 2e5;
@@ -3183,11 +3685,12 @@ var count = (obj, key) => obj[key] = (obj[key] ?? 0) + 1;
 var under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`);
 var norm = (list2) => list2.map((e) => e.normalize("NFC").replace(/^\.?\/+|\/+$/g, ""));
 var ROLE_REASON = { code: "code", template: "templates", index: "indexes", log: "logs", handoff: "handoffs", ignored: "ignored", about: "about" };
-function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null, outside: outsideAnswer = "leave", home = null } = {}, find, look = null) {
+function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null, outside: outsideAnswer = "leave", home = null, vocab = null, facts: factAnswers = {} } = {}, find, look = null) {
   const { root, entries, dirFiles, hidden, skipped, seen, settings, hasObsidian } = walk;
   const dark = norm(untrusted);
   const light = norm(trusted);
-  const hitsOf_ = (text, path) => hitsOf(find, text, path);
+  const findAll = withPasswords(find);
+  const hitsOf_ = (text, path) => hitsOf(findAll, text, path);
   for (const e of entries) {
     if (e.md && !e.agent) {
       e.split = splitDoc(e.raw, e.path);
@@ -3288,11 +3791,16 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
   const sets = dataSets(candidates.filter((f) => f.class !== "code"), (d) => notes.filter((n) => n.path.startsWith(`${d}/`)).length);
   const setOf = /* @__PURE__ */ new Map();
   for (const [d, paths] of sets) for (const p of paths) setOf.set(p, d);
+  const sortNotes = notes.map((n) => ({ path: n.path, text: n.text, hitLines: n.hitLines, fm: n.fm, whole: !n.parts, group: n.group }));
   const sortResult = detectSort(
-    notes.map((n) => ({ path: n.path, text: n.text, hitLines: n.hitLines, fm: n.fm, whole: !n.parts, group: n.group })),
+    sortNotes,
     candidates.map((f) => ({ path: f.path, note: f.link && f.link.kind !== "mention" ? f.link.notes[0] ?? null : null })),
     { now, answers: sort, buckets, bucketBy, team }
   );
+  const factsAnswer = Object.entries(sort).find(([id]) => id.startsWith("facts-"));
+  const factsResult = vocab ? detectFacts(sortNotes, { now, vocab, answer: factsAnswer?.[1], answers: factAnswers, taken: sortResult.spans }) : { find: null, lines: [], items: [], open: [], notSorted: [] };
+  if (factsAnswer && (!factsResult.find || factsResult.find.id !== factsAnswer[0])) throw new Error(`no sort find ${factsAnswer[0]} in this folder: use an id from the dry run`);
+  const sortFinds = factsResult.find ? [...sortResult.finds.filter((f) => f.kind === "series" || f.kind === "catalog"), factsResult.find, ...sortResult.finds.filter((f) => f.kind === "bucket" || f.kind === "team")] : sortResult.finds;
   const planFiles = [];
   const skip = (e, reason, extra = {}) => {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
@@ -3392,8 +3900,12 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
     groups,
     wizard,
     limits,
-    sort: sortResult.finds,
-    notSorted: sortResult.notSorted,
+    sort: sortFinds,
+    notSorted: [...sortResult.notSorted, ...factsResult.notSorted],
+    // One line per fact (bank, card and government numbers masked); the values to write stay in `facts`.
+    facts: factsResult.lines,
+    // Passwords the secret review removes (answered remove): the summary points to a password manager.
+    passwords: hits.filter((h) => isPasswordHit(h) && h.decision === "remove").length,
     files: planFiles.sort((a, b) => a.path < b.path ? -1 : 1)
   };
   return {
@@ -3404,6 +3916,8 @@ function planFolder(walk, { untrusted = [], review = { decisions: {} }, depth = 
     // The dated rows of the answered-yes series: sent with the run, never part of the plan.
     series: sortResult.series,
     catalogs: sortResult.catalogs,
+    // The facts to write (with values) and the open ones a preview may ask about: never part of the plan.
+    facts: { items: factsResult.items, open: factsResult.open },
     skipped,
     secrets,
     redactedNotes,
@@ -3483,6 +3997,28 @@ var import_questions_default = {
         }
       ],
       learn: "import.sort.catalog"
+    },
+    {
+      id: "sort.facts",
+      question: "Save the facts found in your notes?",
+      ask: "{rows} fact(s) about {things} thing(s) in {notes} note(s){example}{open}. Save them as facts?",
+      default: "yes",
+      defaultNote: "Facts are found only in your own notes: identifiers such as a VIN, a serial or a policy number, and what a note declares about the same thing. A value whose owner isn't clear is asked about, not guessed.",
+      options: [
+        {
+          answer: "yes",
+          label: "Save them",
+          gain: "Ask for a VIN, plate or policy number and get the exact value, with the note and line it came from. Bank, card and government numbers stay in your own Personal bucket, never a team's.",
+          lose: "Nothing. Undo removes the facts on their own and leaves your notes."
+        },
+        {
+          answer: "no",
+          label: "Leave them in the notes",
+          gain: "Nothing extra is saved.",
+          lose: "Exact values are found only by searching the note text."
+        }
+      ],
+      learn: "import.sort.facts"
     },
     {
       id: "sort.bucket",
@@ -3661,14 +4197,49 @@ var import_questions_default = {
       ],
       learn: "import.files"
     }
-  ]
+  ],
+  facts: {
+    open: ", {n} whose owner isn't clear",
+    openHelp: "Say whose each one is with --fact <id>=<name>, or --fact <id>=no to leave it out. --preview can suggest owners first.",
+    suggest: "{n} line(s) whose owner isn't clear go to Memcastle for a suggestion: only those lines, their headings and the note's title. Nothing is saved until you write, and you can change any suggestion with --fact.",
+    capped: "Owner suggestions: up to {cap} per import; {n} more are yours to answer with --fact.",
+    conflict: "had two different values, or one value for two things",
+    person: "are about a person, not a thing (saved as facts in a later version)"
+  },
+  passwords: {
+    one: "1 password is left out of the import. Keep passwords in a password or secrets manager, not in your notes or your memory.",
+    many: "{n} passwords are left out of the import. Keep passwords in a password or secrets manager, not in your notes or your memory."
+  }
 };
 
 // ../../packages/import/src/questions.ts
 var IMPORT_QUESTIONS = import_questions_default.questions;
 var SORT_HEADING = import_questions_default.sort;
-var SORT_QUESTION = { series: "sort.series", catalog: "sort.catalog", bucket: "sort.bucket", team: "sort.team-space" };
+var SORT_QUESTION = {
+  series: "sort.series",
+  catalog: "sort.catalog",
+  facts: "sort.facts",
+  bucket: "sort.bucket",
+  team: "sort.team-space"
+};
 var heldPrivateLine = (n) => n === 1 ? import_questions_default.heldPrivate.one : import_questions_default.heldPrivate.many.replace("{n}", String(n));
+var passwordsLine = (n) => n <= 0 ? "" : n === 1 ? import_questions_default.passwords.one : import_questions_default.passwords.many.replace("{n}", String(n));
+var FACTS_TEXT = import_questions_default.facts;
+var fill = (t, v) => t.replace(/\{(\w+)\}/g, (_, k) => String(v[k] ?? ""));
+var factsSuggestLine = (n) => fill(import_questions_default.facts.suggest, { n });
+var factsCappedLine = (cap, n) => fill(import_questions_default.facts.capped, { cap, n });
+function factLines(lines) {
+  if (!lines.length) return [];
+  const out = ["Facts (answer an open one with --fact <id>=<name>, or --fact <id>=no):"];
+  for (const l of lines) {
+    const owner = l.owner ?? "?";
+    const where = `${l.path}:${l.line}`;
+    const state = l.status === "yes" ? `→ ${l.catalog}${l.by && l.by !== "rule" ? ` (${l.by === "model" ? "suggested" : "yours"})` : ""}` : l.status;
+    out.push(`  ${l.id}  ${owner}: ${l.attribute.replace(/_/g, " ")} ${l.shown}  ${state}  ${where}`);
+  }
+  if (lines.some((l) => l.status === "open")) out.push(`  ${import_questions_default.facts.openHelp}`);
+  return out;
+}
 function askedQuestion(id, url) {
   const q = IMPORT_QUESTIONS.find((x) => x.id === id);
   return { question: q.question, default: q.default, options: q.options, learn: url(q.learn) };
@@ -3691,14 +4262,19 @@ function askLine(f) {
     range: (f.dates ? `, ${f.dates[0]} → ${f.dates[1]}` : "") + (f.already ? `, ${f.already} more written twice` : ""),
     locations: f.locations ? ` (${f.locations.join(", ")})` : "",
     names: f.kind === "team" ? ` (${f.paths.map(noteName).join(", ")})` : "",
-    destination: f.kind !== "team" ? "" : f.destination ? ` → ${f.destination}` : ", which team? (--team <space>/<bucket>)"
+    destination: f.kind !== "team" ? "" : f.destination ? ` → ${f.destination}` : ", which team? (--team <space>/<bucket>)",
+    things: String(f.things ?? 0),
+    example: f.example ? ` (such as ${f.example})` : "",
+    open: f.open ? fill(import_questions_default.facts.open, { n: f.open }) : ""
   };
   return sortQuestion(f.kind).ask.replace(/\{(\w+)\}/g, (_, k) => values[k] ?? "");
 }
-var NOT_SORTED_KIND = { readings: "set(s) of readings", logs: "log(s)", inventories: "list(s)" };
+var NOT_SORTED_KIND = { readings: "set(s) of readings", logs: "log(s)", inventories: "list(s)", facts: "fact(s)" };
 var NOT_SORTED_WHY = {
   under90: "looked like data, but too many lines did not fit",
-  repeatedNames: "repeated the same names, like a history rather than a list of things"
+  repeatedNames: "repeated the same names, like a history rather than a list of things",
+  conflict: import_questions_default.facts.conflict,
+  person: import_questions_default.facts.person
 };
 function sortBlock(finds, notSorted, url) {
   if (!finds.length && !notSorted.length) return null;
@@ -3731,6 +4307,82 @@ function sortBlockLines(b) {
   }
   out.push(...b.notSorted.map((l) => `  ${l}`));
   return out;
+}
+
+// src/brain/builtins.ts
+var BUILTIN_ATTRIBUTES = [
+  { id: "color", cardinality: "one", valueType: "text", synonyms: ["colour", "paint color", "paint colour"] },
+  { id: "shoe_size", cardinality: "one", valueType: "text", synonyms: ["shoe size", "shoes", "shoe"] },
+  { id: "clothing_size", cardinality: "one", valueType: "text", synonyms: ["clothing size", "clothes size", "shirt size"] },
+  { id: "birthday", cardinality: "one", valueType: "date", synonyms: ["birth date", "date of birth", "dob", "born"] },
+  { id: "age", cardinality: "one", valueType: "number", synonyms: ["years old"] },
+  { id: "allergy", cardinality: "many", valueType: "text", synonyms: ["allergies", "allergic to", "allergic"] },
+  { id: "medication", cardinality: "many", valueType: "text", synonyms: ["medications", "medicine", "meds", "takes"] },
+  { id: "condition", cardinality: "many", valueType: "text", synonyms: ["diagnosis", "medical condition"] },
+  { id: "blood_type", cardinality: "one", valueType: "text", synonyms: ["blood group", "blood type"] },
+  { id: "doctor", cardinality: "one", valueType: "entity", synonyms: ["gp", "physician", "pediatrician", "paediatrician"] },
+  { id: "dentist", cardinality: "one", valueType: "entity", synonyms: ["dental"] },
+  { id: "school", cardinality: "one", valueType: "entity", synonyms: ["attends", "goes to school", "school name"], typicalDays: 365 },
+  { id: "grade", cardinality: "one", valueType: "text", synonyms: ["class", "school year"], kindSynonyms: { kinds: ["person"], words: ["year"] }, typicalDays: 365 },
+  { id: "teacher", cardinality: "one", valueType: "entity", synonyms: ["homeroom teacher"], typicalDays: 365 },
+  { id: "works_at", cardinality: "many", valueType: "entity", synonyms: ["employer", "job", "works for", "company"] },
+  { id: "works_on", cardinality: "many", valueType: "entity", synonyms: ["project", "working on"], typicalDays: 180 },
+  { id: "role", cardinality: "one", valueType: "text", synonyms: ["job title", "title", "position"] },
+  { id: "lives_at", cardinality: "one", valueType: "entity", synonyms: ["address", "home", "lives in", "residence"] },
+  { id: "phone", cardinality: "many", valueType: "text", synonyms: ["phone number", "mobile", "cell"] },
+  { id: "email", cardinality: "many", valueType: "text", synonyms: ["email address", "e-mail"] },
+  { id: "married_to", cardinality: "one", valueType: "entity", synonyms: ["spouse", "husband", "wife", "partner"] },
+  { id: "parent_of", cardinality: "many", valueType: "entity", synonyms: ["child", "children", "son", "daughter", "kid"] },
+  { id: "sibling_of", cardinality: "many", valueType: "entity", synonyms: ["brother", "sister", "sibling"] },
+  { id: "owns", cardinality: "many", valueType: "entity", synonyms: ["has", "owner of"] },
+  { id: "pet", cardinality: "many", valueType: "entity", synonyms: ["pets", "dog", "cat"] },
+  { id: "breed", cardinality: "one", valueType: "text", synonyms: ["dog breed", "cat breed"] },
+  { id: "vet", cardinality: "one", valueType: "entity", synonyms: ["veterinarian"] },
+  { id: "make", cardinality: "one", valueType: "text", synonyms: ["brand", "manufacturer"] },
+  { id: "model", cardinality: "one", valueType: "text", synonyms: ["model name"] },
+  { id: "plate", cardinality: "one", valueType: "text", synonyms: ["license plate", "licence plate", "registration", "number plate"] },
+  { id: "insurance", cardinality: "one", valueType: "text", synonyms: ["insurer", "insurance provider", "policy"] },
+  { id: "favorite_food", cardinality: "many", valueType: "text", synonyms: ["favourite food", "likes to eat", "favorite meal"] },
+  { id: "dislikes", cardinality: "many", valueType: "text", synonyms: ["doesn't like", "does not like", "hates"] },
+  { id: "favorite_color", cardinality: "one", valueType: "text", synonyms: ["favourite colour", "favorite colour", "favourite color"] },
+  { id: "hobby", cardinality: "many", valueType: "text", synonyms: ["hobbies", "interest", "activity", "sport"] },
+  { id: "diet", cardinality: "many", valueType: "text", synonyms: ["dietary", "vegetarian", "vegan", "diet restriction"] },
+  { id: "bedtime", cardinality: "one", valueType: "text", synonyms: ["bed time", "goes to bed"] },
+  { id: "nickname", cardinality: "many", valueType: "text", synonyms: ["also called", "goes by"] },
+  { id: "location", cardinality: "one", valueType: "entity", synonyms: ["located at", "kept in", "stored in", "where"] },
+  { id: "staying_at", cardinality: "one", valueType: "entity", synonyms: ["staying with", "visiting"], typicalDays: 30 },
+  { id: "trip", cardinality: "many", valueType: "entity", synonyms: ["travelling to", "traveling to", "vacation"], typicalDays: 30 },
+  { id: "appointment", cardinality: "many", valueType: "text", synonyms: ["appt", "booking"], typicalDays: 1 },
+  // Identifiers: printed on a thing or its paperwork; one value per thing.
+  { id: "vin", cardinality: "one", valueType: "text", synonyms: ["vehicle identification number", "vin number", "vin no", "chassis number"] },
+  { id: "serial_number", cardinality: "one", valueType: "text", synonyms: ["serial", "serial no", "s n", "sn"] },
+  { id: "model_number", cardinality: "one", valueType: "text", synonyms: ["model no", "part number", "part no"] },
+  { id: "model_year", cardinality: "one", valueType: "number", synonyms: ["model year", "year made", "year built", "build year"], kindSynonyms: { kinds: ["thing"], words: ["year"] } },
+  { id: "odometer", cardinality: "one", valueType: "number", synonyms: ["mileage", "odometer reading", "kilometres", "kilometers", "km"] },
+  { id: "policy_number", cardinality: "one", valueType: "text", synonyms: ["policy no", "policy id", "insurance policy number"] },
+  { id: "member_number", cardinality: "one", valueType: "text", synonyms: ["membership number", "member id", "member no", "membership no", "membership id", "loyalty number", "customer number"] },
+  { id: "account_number", cardinality: "one", valueType: "text", synonyms: ["bank account number", "account no", "acct number", "acct no"] },
+  { id: "routing_number", cardinality: "one", valueType: "text", synonyms: ["routing no", "transit number", "aba number", "sort code"] },
+  { id: "card_number", cardinality: "one", valueType: "text", synonyms: ["credit card number", "debit card number", "card no"] },
+  { id: "order_number", cardinality: "one", valueType: "text", synonyms: ["order no", "order id"] },
+  { id: "confirmation_number", cardinality: "one", valueType: "text", synonyms: ["confirmation no", "confirmation code", "booking reference", "booking number", "reservation number"] },
+  // Government ids: saved in full as private facts (fact-sheet.md, Dan's answer 4).
+  { id: "passport_number", cardinality: "one", valueType: "text", synonyms: ["passport no"] },
+  { id: "licence_number", cardinality: "one", valueType: "text", synonyms: ["driver's licence number", "driver's license number", "drivers licence number", "drivers license number", "license number", "licence no", "license no"] },
+  { id: "health_card_number", cardinality: "one", valueType: "text", synonyms: ["health card", "health card no", "health number", "ohip number"] },
+  { id: "sin", cardinality: "one", valueType: "text", synonyms: ["social insurance number", "sin number", "ssn", "social security number"] },
+  // A person's properties.
+  { id: "eye_color", cardinality: "one", valueType: "text", synonyms: ["eye colour", "eyes"] },
+  { id: "hair_color", cardinality: "one", valueType: "text", synonyms: ["hair colour", "hair"] },
+  { id: "height", cardinality: "one", valueType: "text", synonyms: ["how tall", "tall"] }
+];
+var BUILTIN = new Map(BUILTIN_ATTRIBUTES.map((a) => [a.id, a]));
+function norm2(s) {
+  return s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}' -]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+function builtinByLabel(label2, kind = null) {
+  const l = norm2(label2);
+  return BUILTIN.get(l.replace(/[ -]+/g, "_")) ?? BUILTIN_ATTRIBUTES.find((a) => a.synonyms.includes(l)) ?? (kind ? BUILTIN_ATTRIBUTES.find((a) => a.kindSynonyms?.kinds.includes(kind) && a.kindSynonyms.words.includes(l)) : void 0);
 }
 
 // ../../packages/hub-shield/src/detectors.ts
@@ -7824,6 +8476,7 @@ var realHome = () => {
 var posix = (...parts) => parts.filter(Boolean).join("/");
 var AGENT_FILE = /^(agents|claude|gemini|prompt|skill)\.md$|^copilot-instructions\.md$/i;
 function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = { decisions: {} }, depth = 2, now = Date.now(), choose = {}, trusted = [], sort = {}, buckets = [], bucketBy = [], team = null, outside = "leave", home = realHome(), look = lookOutside } = {}) {
+  const facts = review.facts ?? {};
   let root;
   try {
     root = realpathSync(dir);
@@ -7886,7 +8539,7 @@ function loadFolder(dir, { exclude = [], include = [], untrusted = [], review = 
   };
   walk("");
   for (const e of entries) if (e.md && !e.agent) e.raw = readFileSync3(join5(root, e.onDisk), "utf8");
-  return planFolder({ root, entries, dirFiles, hidden, skipped, seen, settings, hasObsidian }, { untrusted, review, depth, now, choose, trusted, sort, buckets, bucketBy, team, outside, home }, findings, look);
+  return planFolder({ root, entries, dirFiles, hidden, skipped, seen, settings, hasObsidian }, { untrusted, review, depth, now, choose, trusted, sort, buckets, bucketBy, team, outside, home, vocab: FACT_VOCAB, facts }, findings, look);
 }
 var REPEATABLE = /\/docs$|^\/v1\/files(\/|\?|$)|^\/v1\/imports\/[^/]+(\/(resume|commit|undo|report))?(\?.*)?$/;
 function apiClient(origin, auth, { fetchImpl = fetch, wait = sleep, maxRetries = 5 } = {}) {
@@ -7955,12 +8608,13 @@ var indexLib = {
   },
   indexDone: (st) => !!st && st.spaces.every((x) => x.queued === 0 && x.indexed === x.indexable)
 };
+var FACT_VOCAB = { byLabel: builtinByLabel };
 async function importVault(api, bucket, docs, { vaultId: id, label: label2, onRun, dryRun = false } = {}) {
   const watched = {
     call: api.call,
     ok: async (method, path, body) => {
       const r = await api.ok(method, path, body);
-      if (method === "POST" && path === "/v1/imports") onRun?.(r.json.runId);
+      if (method === "POST" && path === "/v1/imports") await onRun?.(r.json.runId);
       return r;
     }
   };
@@ -7990,7 +8644,7 @@ async function searchable(api, opts) {
     return false;
   }
 }
-var IMPORT_GROUPS = ["notes", "sources", "extractions", "tools", "reference", "files", "datasets"];
+var IMPORT_GROUPS = ["notes", "sources", "extractions", "tools", "reference", "files", "datasets", "facts"];
 async function undoRun(api, runId, group) {
   if (group !== void 0 && !IMPORT_GROUPS.includes(group)) throw new Error(`--group is one of ${IMPORT_GROUPS.join(", ")}`);
   const r = await api.call("POST", `/v1/imports/${assertRunId(runId)}/undo`, group ? { group } : {});
@@ -8015,17 +8669,26 @@ function linkTo({ root, path, obsidian, vaultName }) {
   if (obsidian) return `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(obsidianFile(path))}`;
   return pathToFileURL(join6(root, path)).href;
 }
+var factAnswer = (a) => a && typeof a === "object" && (a.by === "person" || a.by === "model") && (a.owner === null || typeof a.owner === "string" && a.owner.length <= 120) ? { owner: a.owner, by: a.by, ...typeof a.prompt === "string" ? { prompt: a.prompt.slice(0, 40) } : {} } : null;
 function loadReview(file) {
   try {
     const j = JSON.parse(readFileSync4(file, "utf8"));
-    if (j?.version === 1 && j.decisions && typeof j.decisions === "object") return { decisions: { ...j.decisions }, ...typeof j.root === "string" ? { root: j.root } : {} };
+    if (j?.version === 1 && j.decisions && typeof j.decisions === "object") {
+      const facts = {};
+      for (const [id, a] of Object.entries(j.facts && typeof j.facts === "object" ? j.facts : {})) {
+        const ok = /^fa-[0-9a-f]{8}$/.test(id) && factAnswer(a);
+        if (ok) facts[id] = ok;
+      }
+      return { decisions: { ...j.decisions }, facts, ...typeof j.root === "string" ? { root: j.root } : {} };
+    }
   } catch {
   }
-  return { decisions: {} };
+  return { decisions: {}, facts: {} };
 }
 function saveReview(file, review) {
   mkdirSync3(dirname3(file), { recursive: true });
-  writeFileSync3(file, `${JSON.stringify({ version: 1, ...review.root ? { root: review.root } : {}, decisions: review.decisions }, null, 2)}
+  const facts = review.facts && Object.keys(review.facts).length ? { facts: review.facts } : {};
+  writeFileSync3(file, `${JSON.stringify({ version: 1, ...review.root ? { root: review.root } : {}, decisions: review.decisions, ...facts }, null, 2)}
 `, { mode: 384 });
 }
 
@@ -8057,6 +8720,7 @@ var DOCS_LINKS = {
   "import.sort": "/import/sort",
   "import.sort.series": "/import/sort/series",
   "import.sort.catalog": "/import/sort/catalog",
+  "import.sort.facts": "/import/sort/facts",
   "import.sort.bucket": "/import/sort/bucket",
   "import.sort.team-space": "/import/sort/team-space",
   // Concepts the question pages and guides lean on.
@@ -8111,11 +8775,11 @@ function docsUrl(key, opts = {}) {
 }
 
 // scripts/import-sb/run.mjs
-var VALUE_FLAGS = ["--api", "--exclude", "--include", "--untrusted", "--trusted", "--undo", "--vault", "--review", "--keep", "--remove", "--depth", "--choose", "--group", "--get", "--to", "--sort", "--sort-as", "--team", "--buckets", "--bucket-by", "--outside"];
+var VALUE_FLAGS = ["--api", "--exclude", "--include", "--untrusted", "--trusted", "--undo", "--vault", "--review", "--keep", "--remove", "--depth", "--choose", "--group", "--get", "--to", "--sort", "--sort-as", "--fact", "--team", "--buckets", "--bucket-by", "--outside"];
 var BOOL_FLAGS = ["--dry-run", "--write", "--preview", "--show-refused", "--json", "--remove-unreviewed"];
-var LISTS = { "--exclude": "exclude", "--include": "include", "--untrusted": "untrusted", "--trusted": "trusted", "--keep": "keep", "--remove": "remove", "--choose": "choose", "--sort": "sort", "--sort-as": "sortAs", "--bucket-by": "bucketBy" };
+var LISTS = { "--exclude": "exclude", "--include": "include", "--untrusted": "untrusted", "--trusted": "trusted", "--keep": "keep", "--remove": "remove", "--choose": "choose", "--sort": "sort", "--sort-as": "sortAs", "--fact": "fact", "--bucket-by": "bucketBy" };
 function options(argv) {
-  const flags = { exclude: [], include: [], untrusted: [], trusted: [], keep: [], remove: [], choose: [], sort: [], sortAs: [], bucketBy: [] };
+  const flags = { exclude: [], include: [], untrusted: [], trusted: [], keep: [], remove: [], choose: [], sort: [], sortAs: [], fact: [], bucketBy: [] };
   const folders = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -8125,7 +8789,7 @@ function options(argv) {
       if (v === void 0 || v.startsWith("--")) throw new Error(`${a} needs a value`);
       if (LISTS[a]) flags[LISTS[a]].push(v);
       else flags[a.slice(2)] = v;
-    } else if (a.startsWith("--")) throw new Error("unknown flag: use --write, --preview, --exclude/--include/--untrusted/--trusted <path>, --keep/--remove <id>, --choose <id>=<skip|files|notes|later>, --sort <id>=<yes|no>, --sort-as <name>=<series-or-list>, --team <space>/<bucket>, --buckets <names>, --bucket-by <folder-or-tag>, --outside <bring|leave>, --vault <id>, --undo <run> [--group <g>], --get <handle> [--to <file>], --show-refused, --json");
+    } else if (a.startsWith("--")) throw new Error("unknown flag: use --write, --preview, --exclude/--include/--untrusted/--trusted <path>, --keep/--remove <id>, --choose <id>=<skip|files|notes|later>, --sort <id>=<yes|no>, --sort-as <name>=<series-or-list>, --fact <id>=<name|no>, --team <space>/<bucket>, --buckets <names>, --bucket-by <folder-or-tag>, --outside <bring|leave>, --vault <id>, --undo <run> [--group <g>], --get <handle> [--to <file>], --show-refused, --json");
     else folders.push(a);
   }
   const undo2 = flags.undo !== void 0;
@@ -8160,6 +8824,14 @@ function options(argv) {
     if (!m) throw new Error(`--sort-as takes <name>=<series-or-list> (got ${c})`);
     sortAs[m[1].trim()] = m[2].trim();
   }
+  const fact = {};
+  for (const c of flags.fact) {
+    const m = /^(fa-[0-9a-f]{8})=(.+)$/.exec(c);
+    const name = m?.[2].trim() ?? "";
+    if (!m || !name || name.length > 120) throw new Error(`--fact takes <id>=<name> or <id>=no with an id from the dry run (got ${c})`);
+    fact[m[1]] = name.toLowerCase() === "no" ? null : name;
+  }
+  if (flags.fact.length && (undo2 || get)) throw new Error("--fact goes with a folder");
   if (flags.team !== void 0 && !/^[^/\s][^/]*\/[^/\s][^/]*$/.test(flags.team)) throw new Error("--team takes <space>/<bucket>");
   const buckets = flags.buckets === void 0 ? [] : flags.buckets.split(",").map((x) => x.trim()).filter(Boolean);
   const depth = flags.depth === void 0 ? 2 : Number(flags.depth);
@@ -8181,6 +8853,7 @@ function options(argv) {
     choose,
     sort,
     sortAs,
+    fact,
     team: flags.team ?? null,
     buckets,
     bucketBy: flags.bucketBy,
@@ -8297,18 +8970,28 @@ function load(opt, id, io = {}) {
   const read = () => loadFolder(opt.folder, { exclude: opt.exclude, include: opt.include, untrusted: opt.untrusted, trusted: opt.trusted, review, depth: opt.depth, choose: opt.choose, sort: opt.sort, team: opt.team, buckets: opt.buckets, bucketBy: opt.bucketBy, outside: opt.outside, ...io.home ? { home: io.home } : {} });
   let folder = read();
   const answers = opt.keep.length + opt.remove.length > 0;
-  if (answers || opt.removeUnreviewed) {
+  const facts = Object.entries(opt.fact ?? {});
+  if (answers || opt.removeUnreviewed || facts.length) {
     if (answers) decide(review, folder.hits, { keep: opt.keep, remove: opt.remove });
     if (opt.removeUnreviewed) for (const h of folder.hits) review.decisions[h.key] ??= "remove";
+    if (facts.length) {
+      const known = new Set((folder.plan.facts ?? []).map((l) => l.id));
+      const unknown = facts.filter(([id2]) => !known.has(id2)).map(([id2]) => id2);
+      if (unknown.length) throw new Error(`no fact ${unknown.join(", ")} in this folder: use an id from the dry run`);
+      review.facts = { ...review.facts };
+      for (const [id2, owner] of facts) review.facts[id2] = { owner, by: "person" };
+    }
     saveReview(file, review);
     folder = read();
   }
-  return { folder, reviewFile: file };
+  return { folder, review, reviewFile: file };
 }
 async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchImpl, now = () => /* @__PURE__ */ new Date(), io = {} } = {}) {
   const opt = options(argv);
   let folder = null;
   let vault = null;
+  let answers = null;
+  let reviewFile = null;
   if (opt.folder !== null) {
     let real = opt.folder;
     try {
@@ -8317,7 +9000,7 @@ async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchIm
     }
     const found = resolveVault(real, { vault: opt.vault, stateDir: io.stateDir ?? defaultStateDir(), reviewDir: opt.reviewFile ? null : defaultReviewDir(), vaultsFile: io.vaultsFile ?? defaultVaultsFile() });
     vault = { source: "obsidian", id: found.id, how: found.how, ...found.was ? { was: found.was } : {} };
-    folder = load(opt, vault.id, io).folder;
+    ({ folder, review: answers, reviewFile } = load(opt, vault.id, io));
   }
   const review = folder ? reviewReport(folder, vault) : null;
   if (opt.mode === "dry-run") {
@@ -8328,8 +9011,10 @@ async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchIm
       for (const l of wizardLines(folder)) out(l);
       for (const l of questionBlocks(folder)) out(l);
       for (const l of sortBlockLines(sortIt(folder))) out(l);
+      for (const l of factLines(folder.plan.facts ?? [])) out(l);
       for (const l of evidenceLines(folder.evidence)) out(l);
       for (const l of reviewLines(review)) out(l);
+      if (folder.plan.passwords) out(passwordsLine(folder.plan.passwords));
       out(vaultLine(vault));
       out(`Target: your private Personal space at ${opt.target.origin}`);
       out("\nDry run: nothing was sent. --preview signs in and asks the server which notes it would refuse, still writing nothing.");
@@ -8349,7 +9034,7 @@ async function main(argv, { signIn: signIn2 = signIn, out = console.log, fetchIm
     const api = apiClient(opt.target.origin, session.auth, { fetchImpl, ...io.wait ? { wait: io.wait } : {} });
     if (opt.mode === "undo") return await undo(api, opt, team, out);
     if (opt.mode === "get") return await getFile(api, { id: opt.handle, to: opt.to, stateDir: io.stateDir, out });
-    if (opt.mode === "preview") return await preview(api, opt, folder, vault, review, out);
+    if (opt.mode === "preview") return await preview(api, opt, folder, vault, review, out, { answers, reviewFile, reload: () => load({ ...opt, fact: {}, keep: [], remove: [], removeUnreviewed: false }, vault.id, io).folder });
     return await write(api, opt, folder, vault, review, team, out, now, io);
   } finally {
     await session.revoke().catch(() => {
@@ -8382,10 +9067,46 @@ ${undoCommand(opt, r.runId)}${opt.group ? ` --group ${opt.group}` : ""} --team "
   for (const n of r.notes ?? []) if (!r.line.includes(n)) out(n);
   return { mode: "undo", status: r.status, counts: r.counts, ...r.teamLeft ? { teamLeft: true } : {} };
 }
-async function preview(api, opt, folder, vault, review, out) {
+async function suggestOwners(api, runId, folder, saved, out) {
+  const open2 = (folder.facts?.open ?? []).filter((f) => !saved.answers.facts?.[f.id]);
+  if (!open2.length) return { asked: 0, settled: 0, over: 0 };
+  const ask = open2.slice(0, SUGGEST_CAP.perRun);
+  out(factsSuggestLine(ask.length));
+  let settled = 0;
+  let over = open2.length - ask.length;
+  const facts = { ...saved.answers.facts };
+  for (let i = 0; i < ask.length; i += SUGGEST_CAP.perCall) {
+    const page2 = ask.slice(i, i + SUGGEST_CAP.perCall);
+    const r = await api.call("POST", `/v1/imports/${runId}/fact-owners`, { items: page2.map((f) => ({ id: f.id, attribute: f.attribute, text: f.text.slice(0, 400), headings: f.headings.slice(-3).map((h) => h.slice(0, 200)), title: f.title.slice(0, 200) })) });
+    if (r.status !== 200) {
+      out(`Suggestions are not available (${r.json?.error?.message ?? r.status}). Answer each open fact with --fact <id>=<name> or --fact <id>=no.`);
+      over += ask.length - i;
+      break;
+    }
+    over += r.json.over ?? 0;
+    for (const a of r.json.items) {
+      const f = page2.find((x) => x.id === a.id);
+      const owner = f && a.owner ? checkSuggestion(f, { owner: a.owner }, r.json.prompt) : null;
+      if (!owner) continue;
+      facts[f.id] = { owner: owner.owner, by: "model", prompt: r.json.prompt };
+      settled++;
+    }
+  }
+  if (over > 0) out(factsCappedLine(SUGGEST_CAP.perRun, over));
+  if (settled) saveReview(saved.reviewFile, { ...saved.answers, facts });
+  return { asked: ask.length, settled, over };
+}
+async function preview(api, opt, folder, vault, review, out, saved = null) {
   const bucket = await personalBucket(api);
   out(`Target: ${bucket.space.name} (private, only yours), bucket ${bucket.name}`);
-  const r = await importVault(api, bucket, folder.docs, { vaultId: vault.id, label: "Import preview (nothing written)", dryRun: true });
+  let suggested = { asked: 0, settled: 0, over: 0 };
+  const onRun = saved ? async (runId) => suggested = await suggestOwners(api, runId, folder, saved, out) : void 0;
+  const r = await importVault(api, bucket, folder.docs, { vaultId: vault.id, label: "Import preview (nothing written)", dryRun: true, onRun });
+  if (suggested.settled) {
+    out(`Suggested: ${suggested.settled} of ${suggested.asked} owner(s). Check them; change any with --fact <id>=<name> or --fact <id>=no:`);
+    const now = saved.reload();
+    for (const l of factLines(now.plan.facts.filter((x) => x.by === "model"))) out(l);
+  }
   const o = r.outcome;
   out(`Server preview, nothing written: would write ${o.written ?? 0}, already there ${o.unchanged ?? 0}, changed since an earlier import ${o.changed ?? 0}, would refuse ${r.refused.length}.`);
   if (r.refused.length) {
@@ -8397,7 +9118,7 @@ async function preview(api, opt, folder, vault, review, out) {
     out(`Lines that read like an instruction to an AI (replaced by a placeholder line, the note kept): ${lines} line(s) in ${r.masked.length} note(s)`);
     for (const m of r.masked) out(`  ${m.path}: line ${m.lines.join(", ")}`);
   } else out("No line reads like an instruction to an AI.");
-  const result = { mode: "preview", outcome: o, refused: r.refused, masked: r.masked, vault: r.vault };
+  const result = { mode: "preview", outcome: o, refused: r.refused, masked: r.masked, vault: r.vault, ...suggested.asked || suggested.over ? { facts: suggested } : {} };
   if (opt.json) out(JSON.stringify(result, null, 2));
   return result;
 }
@@ -8479,6 +9200,7 @@ Written ${c.written}, already there ${c.unchanged}, changed since an earlier imp
     for (const m of result.notes.masked) out(`  masked: ${m.path}: line ${m.lines.join(", ")}`);
   } else if (refused.length) out("  (--show-refused names them)");
   for (const l of sortedSummary(result.sorted)) out(l);
+  if (folder.plan.passwords) out(passwordsLine(folder.plan.passwords));
   if (result.team) out(`Team bucket ${result.team.to}: ${result.team.written} ${result.team.written === 1 ? "note" : "notes"} written.`);
   if (result.notes.heldPrivate) out(heldPrivateLine(result.notes.heldPrivate));
   if (reasons.over_consent) out(`${reasons.over_consent} note(s) were over the number the sign-in page showed for the team: run the import again to send them.`);
@@ -8494,7 +9216,7 @@ Vault: ${vault.id} (source ${result.run.vault.source}, hash ${result.run.vault.h
 Run id: ${result.runId}`);
     out(`Undo this import with:
 ${undoCommand(opt, result.runId)}`);
-    const names = Object.keys(groups);
+    const names = [...Object.keys(groups), ...(result.lists ?? []).some((x) => x.facts && x.written) ? ["facts"] : []];
     if (names.length > 1) out(`Or take out one part (and the files that belong to it): ${undoCommand(opt, result.runId)} --group <${names.join("|")}>`);
   } else {
     out(`
