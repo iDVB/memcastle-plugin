@@ -1,16 +1,20 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "memcastle",
-  "description": "Memcastle memory for Claude Code",
   "owner": {
     "name": "Memcastle"
   },
+  "description": "Memcastle plugins (test branch, not for use)",
   "plugins": [
     {
       "name": "memcastle",
-      "description": "Connects the Memcastle MCP server, adds the memory skill (when to recall, what to save and where to file it), and puts the session digest in context before your first prompt.",
-      "source": "./plugin",
-      "version": "0.8.1"
+      "description": "Test build of the Memcastle plugin. Not for use.",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/iDVB/memcastle-plugins.git",
+        "path": "plugins/memcastle",
+        "ref": "test-0.12.0-a"
+      }
     }
   ]
 }

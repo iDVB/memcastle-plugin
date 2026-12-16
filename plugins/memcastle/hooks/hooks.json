@@ -11,6 +11,15 @@
             "timeout": 3
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-report-prompt\" --data \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -23,6 +32,18 @@
             "tool": "memory_session",
             "input": { "reset": true, "session": "${session_id}" },
             "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__plugin_memcastle_memcastle__memory_report$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-report.mjs\" after-report --data \"${CLAUDE_PLUGIN_DATA}\"",
+            "timeout": 30
           }
         ]
       }

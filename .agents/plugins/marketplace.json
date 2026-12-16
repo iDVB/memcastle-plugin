@@ -1,0 +1,21 @@
+{
+  "name": "memcastle",
+  "interface": {
+    "displayName": "Memcastle (test branch, not for use)"
+  },
+  "plugins": [
+    {
+      "name": "memcastle",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/iDVB/memcastle-plugins.git",
+        "path": "plugins/memcastle",
+        "ref": "test-0.12.0-a"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
