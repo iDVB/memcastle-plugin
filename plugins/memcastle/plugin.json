@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "memcastle",
-  "version": "0.12.0-test.1",
-  "description": "Test build of the Memcastle plugin (build: tag-a). Not for use.",
+  "version": "0.12.0-branch.1",
+  "description": "Test build of the Memcastle plugin (build: branch-b). Not for use.",
   "extensions": {
     "com.openai": {
       "hooks": "./hooks/codex.json"

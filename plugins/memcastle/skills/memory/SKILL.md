@@ -1,11 +1,11 @@
 ---
 name: memory
-description: Memcastle, this person's memory, in depth. Use for remember / recall / "don't save that" / "undo that" requests, team writes, catalogs, series, or how Memcastle works. (build: tag-a)
+description: Memcastle, this person's memory, in depth. Use for remember / recall / "don't save that" / "undo that" requests, team writes, catalogs, series, or how Memcastle works. (build: branch-b)
 ---
 
 # Memcastle memory
 
-Test marker for this build: tag-a.
+Test marker for this build: branch-b.
 
 Memcastle holds what this person wants kept: their **Personal** space (private to them) and their team's
 **shared** space. You read it with `memory_recall` and write it with `memory_remember`, `memory_update` and friends.
