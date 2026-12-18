@@ -1,0 +1,14 @@
+{
+  "name": "memcastle",
+  "version": "0.14.0",
+  "description": "Memcastle memory: connects the Memcastle MCP server (your Personal space and your team's shared space), adds the memory skill (when to recall, what to save and where to file it), and puts the session digest, a map of your memory, in context before your first prompt, so your instructions come in full once per session. /memcastle:instruct tells Claude how to act for you from now on. In Claude Code it also imports a folder of Markdown or Obsidian notes after a sign-in in your browser, /memcastle:meeting records a meeting on your Mac (your microphone and the call) into your memory, and /memcastle:report fixes a gap in your own memory or keeps a report of a reply that went wrong, after you see it and say yes.",
+  "author": {
+    "name": "Memcastle"
+  },
+  "keywords": [
+    "memory",
+    "second brain",
+    "mcp",
+    "team"
+  ]
+}

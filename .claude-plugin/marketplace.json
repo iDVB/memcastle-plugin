@@ -1,16 +1,20 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "memcastle",
-  "description": "Memcastle memory for Claude Code",
   "owner": {
     "name": "Memcastle"
   },
+  "description": "Memcastle plugins",
   "plugins": [
     {
       "name": "memcastle",
-      "description": "Connects the Memcastle MCP server, adds the memory skill (when to recall, what to save and where to file it), and puts the session digest in context before your first prompt.",
-      "source": "./plugin",
-      "version": "0.8.1"
+      "description": "Memcastle memory: connects the Memcastle MCP server (your Personal space and your team's shared space), adds the memory skill (when to recall, what to save and where to file it), and puts the session digest, a map of your memory, in context before your first prompt, so your instructions come in full once per session. /memcastle:instruct tells Claude how to act for you from now on. In Claude Code it also imports a folder of Markdown or Obsidian notes after a sign-in in your browser, /memcastle:meeting records a meeting on your Mac (your microphone and the call) into your memory, and /memcastle:report fixes a gap in your own memory or keeps a report of a reply that went wrong, after you see it and say yes.",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/iDVB/memcastle-plugins.git",
+        "path": "plugins/memcastle",
+        "ref": "memcastle--v0.14.0"
+      }
     }
   ]
 }

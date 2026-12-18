@@ -5,8 +5,11 @@ description: Import a folder of Markdown or Obsidian notes (a vault, a second br
 
 # Import a folder into Memcastle
 
-The program is `${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import` (needs Node 20 or newer). It reads the folder on this
-machine, never changes it, and writes only to the person's private Personal space. It signs in by itself in their
+This works in Claude Code on the computer that has the folder. Anywhere else (a chat on the web, Desktop or a phone),
+say that importing needs Claude Code on that computer, and stop.
+
+The program is `node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs"` (needs Node 20 or newer). It reads the
+folder on this machine, never changes it, and writes only to the person's private Personal space. It signs in by itself in their
 browser, once. Never ask for a token, key or password, and never create one.
 
 Don't open or read the notes yourself: the program does, and reading them costs the person tokens. Everything you need
@@ -23,7 +26,7 @@ one id, and it is undone as one.
 2. **Dry run** (sends nothing, no sign-in, a few seconds):
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --json
    ```
 
 3. **One plan table**, one line per top-level folder from `evidence.folders` (notes, files held) and the totals from
@@ -52,7 +55,7 @@ one id, and it is undone as one.
    `--choose <id>=<answer>`, using the item's `id`, and add it to every later command:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --choose <id>=notes --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --choose <id>=notes --json
    ```
 
 5. **Questions: at most three in one message**, each with its count and evidence. Ask only where a wrong default costs
@@ -81,7 +84,7 @@ one id, and it is undone as one.
    For bring, add `--outside bring` to every later command:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --outside bring --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --outside bring --json
    ```
 6. **Secret review (required).** The detectors have false positives (a Drive link's `resourcekey`, a listing link's
    `token=`), and a value removed by mistake is lost context. The dry run's `secrets.groups` lists each group (same
@@ -90,7 +93,7 @@ one id, and it is undone as one.
    **"real secret, remove it"**. Say when a hit is in a note's frontmatter. Record the answers, then dry run again:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --keep g-1a2b3c4d --remove g-5e6f7a8b
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --keep g-1a2b3c4d --remove g-5e6f7a8b
    ```
 
    Answers are kept as hashes in a review file, never as values, so later runs don't ask again. Unanswered groups
@@ -110,7 +113,7 @@ one id, and it is undone as one.
    whose it is: show its line and note, ask whose it is or whether to leave it out, and record the answers:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --fact fa-1a2b3c4d=Minivan --fact fa-5e6f7a8b=no --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --fact fa-1a2b3c4d=Minivan --fact fa-5e6f7a8b=no --json
    ```
 
    An open fact nobody answers is left out. Facts go to their Personal space only. Passwords are never saved as facts:
@@ -120,14 +123,14 @@ one id, and it is undone as one.
    `--buckets`, and any folder or tag they asked to have in its own bucket as `--bucket-by`:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --buckets "Health,Recipes" --bucket-by "Ideas" --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --buckets "Health,Recipes" --bucket-by "Ideas" --json
    ```
 
    A checklist stays private unless they say yes to it, because other people read a team space. If they do, ask which
    team space and bucket and pass both:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --sort <id>=yes --team "Smiths/Lists" --json
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --sort <id>=yes --team "Smiths/Lists" --json
    ```
 
    The sign-in page then names the team bucket, how many notes go there and who can read them; it lets the importer add
@@ -138,7 +141,7 @@ one id, and it is undone as one.
    `--sort`, `--sort-as`, `--fact`, `--team`, `--buckets`, `--bucket-by` and `--outside` you used in the dry run:
 
    ```sh
-   "${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" "<folder>" --write
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" "<folder>" --write
    ```
 
    Their browser opens once to approve it (they approve "Send documents and transcripts in" and "Read your memories",
@@ -175,14 +178,14 @@ folder on this computer, even if it is renamed or moved. On another computer, pa
 Find the import id (`memory_recall` "notes import id"), confirm with the person which import to remove, then:
 
 ```sh
-"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <import-id>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" --undo <import-id>
 ```
 
 To take out one group (and the files that belong to it) and leave the rest (`--group facts` takes out only the facts
 it saved):
 
 ```sh
-"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --undo <import-id> --group <group>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" --undo <import-id> --group <group>
 ```
 
 Their browser opens to approve it. Only the person who ran an import can undo it; undone notes and files can be
@@ -194,7 +197,7 @@ A stored file comes back with the handle shown beside its note (`original ↗f9Q
 where `--to` says:
 
 ```sh
-"${CLAUDE_PLUGIN_ROOT}/bin/memcastle-import" --get <handle> --to "<file>"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/memcastle-import.mjs" --get <handle> --to "<file>"
 ```
 
 ## If it fails
